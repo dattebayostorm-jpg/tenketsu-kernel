@@ -1,0 +1,28 @@
+name: Build Tenketsu Kernel
+on: [push, workflow_dispatch]
+permissions: {contents: write}
+jobs:
+  kernel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-multilib grub-pc-bin grub-common xorriso mtools qemu-system-x86 imagemagick socat >/dev/null
+      - name: Build
+        run: make iso && ls -la build tenketsu-kernel.iso
+      - name: Boot it in QEMU, type commands, take screenshots
+        run: |
+          qemu-system-i386 -cdrom tenketsu-kernel.iso -m 256 -display none -qmp unix:/tmp/q.sock,server,nowait &
+          mkdir -p shots
+          shot() { echo '{"execute":"qmp_capabilities"}' "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"/tmp/$1.ppm\"}}" | socat - UNIX-CONNECT:/tmp/q.sock >/dev/null; sleep 1; convert /tmp/$1.ppm -scale 200% shots/$1.png; }
+          key() { echo '{"execute":"qmp_capabilities"}' "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[{\"type\":\"qcode\",\"data\":\"$1\"}]}}" | socat - UNIX-CONNECT:/tmp/q.sock >/dev/null; sleep 0.08; }
+          typ() { echo "$1" | sed 's/./&\n/g' | while IFS= read -r ch; do case "$ch" in " ") key spc;; "*") echo '{"execute":"qmp_capabilities"}' '{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"shift"},{"type":"qcode","data":"8"}]}}' | socat - UNIX-CONNECT:/tmp/q.sock >/dev/null; sleep 0.08;; "") ;; *) key "$ch";; esac; done; key ret; sleep 0.5; }
+          sleep 6; shot 1-boot
+          typ help; shot 2-help
+          key c; typ lear; typ about; typ "calc 12 * 34"; typ mem; typ uptime; shot 3-commands
+          ls -la shots
+      - name: Publish
+        run: |
+          gh release view latest -R "${{ github.repository }}" >/dev/null 2>&1 || gh release create latest -R "${{ github.repository }}" --prerelease -t "Tenketsu Kernel (latest build)" -n "Built and boot-tested in QEMU on every push."
+          gh release upload latest tenketsu-kernel.iso shots/*.png -R "${{ github.repository }}" --clobber
+        env: {GH_TOKEN: "${{ github.token }}"}
