@@ -487,6 +487,12 @@ static void edit_mouse(int lx, int ly, int kind, int w) {
 /* ---------------------------------------------------------------- Files */
 static int fsel = -1; static uint32_t flast_t; static int flast_i = -1;
 static void open_app(int a);
+static void to_bin(int i) {                        /* delete = move to the Recycle Bin (".bin:" prefix) */
+    if (i < 0 || !FS[i].used) return;
+    char n[28]; scpy(n, ".bin:", 28); scat(n, FS[i].name); n[27] = 0;
+    int old = fs_find(n); if (old >= 0) FS[old].used = 0;
+    scpy(FS[i].name, n, 28);
+}
 static int fren; static char frbuf[28]; static int frn;
 static void files_rename_start(void) { if (fsel < 0) return; fren = 1; scpy(frbuf, FS[fsel].name, 28); frn = (int)kstrlen(frbuf); }
 static void files_key(char c) {
@@ -525,7 +531,7 @@ static void files_mouse(int lx, int ly, int kind, int w) {
     if (kind != 1) return;
     if (inr(lx, ly, w - 252, 12, 76, 28)) { edit_load(-1); open_app(A_EDIT); { char n[28]; char b[8]; int k = 1; do { scpy(n, "note", 28); num_str((uint32_t)k, b); scat(n, b); scat(n, ".txt"); k++; } while (fs_find(n) >= 0 && k < 99); scpy(efile, n, 28); edirty = 1; } return; }
     if (inr(lx, ly, w - 170, 12, 76, 28)) { if (fsel >= 0) { edit_load(fsel); open_app(A_EDIT); } return; }
-    if (inr(lx, ly, w - 88, 12, 76, 28)) { if (fsel >= 0) { FS[fsel].used = 0; fsel = -1; } return; }
+    if (inr(lx, ly, w - 88, 12, 76, 28)) { if (fsel >= 0) { to_bin(fsel); fsel = -1; notify("Moved to Recycle Bin", "Open Recycle Bin to restore it"); } return; }
     int row = 0;
     for (int i = 0; i < NFILE; i++) if (FS[i].used && FS[i].name[0] != '.') {
         if (inr(lx, ly, 174, 76 + row * 34, w - 186, 32)) {
@@ -980,7 +986,7 @@ static int locked = 1, unlocking; static uint32_t unlock_t, toast_t;
 
 /* ================================================================== shell plumbing: clipboard, notifications, power, wallpaper, shortcuts */
 #define NEMOJI NEMOJI_
-static int alttab, alttab_sel;
+static int alttab, alttab_sel, ss_on;
 static char clip_hist[8][128]; static int clip_n;
 static char notif_title[16][48], notif_text[16][96]; static uint32_t notif_t[16]; static int notif_n;
 static int startup_apps[8]; static int n_startup;
@@ -1250,6 +1256,7 @@ static void draw_toast(void) {
 #include "shell_ui.c"
 #include "shell_ui2.c"
 #include "extE.c"
+#include "extF.c"
 static void stu_open(void) { }
 static void stu_draw(int x, int y, int w, int h) { ux_startup_draw(x, y, w, h); }
 static void stu_mouse(int lx, int ly, int kind) { if (kind == 1) ux_startup_click(lx, ly, 460); }
@@ -1386,7 +1393,7 @@ static int term_extra(char *line) {
     if (kstreq(line, "sync")) { puts(stor_save() ? "  saved to disk" : "  no disk"); putc(10); return 1; }
     if (kstreq(line, "ls")) { for (int i = 0; i < NFILE; i++) if (FS[i].used && FS[i].name[0] != '.') { puts("  "); puts(FS[i].name); puts("   "); putu((uint32_t)FS[i].len); puts(" B\n"); } return 1; }
     if (kstarts(line, "cat ")) { int i = fs_find(line + 4); if (i < 0) { puts("  no such file\n"); return 1; } puts(FS[i].data); if (FS[i].len && FS[i].data[FS[i].len - 1] != '\n') putc('\n'); return 1; }
-    if (kstarts(line, "rm ")) { int i = fs_find(line + 3); if (i < 0) puts("  no such file\n"); else { FS[i].used = 0; puts("  removed\n"); } return 1; }
+    if (kstarts(line, "rm ")) { int i = fs_find(line + 3); if (i < 0) puts("  no such file\n"); else { to_bin(i); puts("  moved to the Recycle Bin\n"); } return 1; }
     if (kstarts(line, "touch ")) { fs_create(line + 6); return 1; }
     if (kstarts(line, "write ")) {          /* write name text... */
         char *p = line + 6, n[28]; int k = 0; while (*p && *p != ' ' && k < 27) n[k++] = *p++; n[k] = 0; while (*p == ' ') p++;
@@ -1433,6 +1440,7 @@ static void desktop(void) {
     ext_register(EXT_SYS, 1);
     ext_register(EXT_E, 2);
     ext_register(EXT_J, 1);
+    ext_register(EXT_F, 1);
     ext_register(EXT_A, 10); ext_register(EXT_B, 10); ext_register(EXT_C, 10); ext_register(EXT_D, 10);
     for (int a = 0; a < NAPP; a++) W[a].inst = !AI[a].store;
     fs_init();
@@ -1445,6 +1453,7 @@ static void desktop(void) {
     for (;;) {
         rtc_read(&ch_, &cm_, &cs_, &cd_, &cmo_, &cy_);
         while (sc_tail != sc_head) { int sc = scq[sc_tail]; sc_tail = (uint8_t)((sc_tail + 1) & 31); handle_shortcut(sc); }
+        { static uint32_t last_in; static int lmx, lmy; if (mx != lmx || my != lmy || khead != ktail || mev_head != mev_tail) { last_in = ticks; lmx = mx; lmy = my; if (ss_on) { ss_on = 0; mmoved = 1; } } if (!locked && !ss_on && ticks - last_in > 12000) ss_on = 1; }
         if (night_auto) { int nl = (ch_ >= 19 || ch_ < 6); if (nl != night_last) { night_light = nl; night_last = nl; } }
         while (haskey()) {
             char c = kbuf[ktail++];
@@ -1484,7 +1493,8 @@ static void desktop(void) {
         if (ticks - fps_t >= 100) { fps = frames; frames = 0; fps_t = ticks; for (int i = 0; i < 59; i++) fps_hist[i] = fps_hist[i + 1]; fps_hist[59] = fps; }
         if (mmoved || ticks - last >= 3) {
             mmoved = 0; last = ticks;
-            if (locked && !unlocking) draw_lock(0);
+            if (ss_on) ss_draw();
+            else if (locked && !unlocking) draw_lock(0);
             else {
                 cpy32(bb, wallp, (uint32_t)(FW * FH));
                 draw_widget();
