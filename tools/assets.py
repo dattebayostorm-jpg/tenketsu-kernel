@@ -518,6 +518,7 @@ ICONS = [("FILES", icon_files), ("TERM", icon_terminal), ("EDIT", icon_editor), 
 NI = len(ICONS)
 for nm, fn in ICONS:
     img(nm + "_S", fn(50)); img(nm + "_L", fn(72)); img(nm + "_T", fn(22))
+out.append("#define NICON %d" % NI)
 out.append("static const Img *const ICON_S[%d] = {%s};" % (NI, ",".join("&IMG_%s_S" % n for n, _ in ICONS)))
 out.append("static const Img *const ICON_L[%d] = {%s};" % (NI, ",".join("&IMG_%s_L" % n for n, _ in ICONS)))
 out.append("static const Img *const ICON_T[%d] = {%s};" % (NI, ",".join("&IMG_%s_T" % n for n, _ in ICONS)))

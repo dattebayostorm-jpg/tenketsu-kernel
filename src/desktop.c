@@ -208,9 +208,16 @@ static void fs_init(void) {
 }
 
 /* ================================================================== apps */
-enum { A_FILES, A_TERM, A_EDIT, A_CALC, A_PAINT, A_CLOCK, A_CAL, A_TASK, A_SET, A_STORE, A_ABOUT, A_SNAKE, A_MINES, A_PIANO, A_PHOTOS, A_2048, A_TTT, A_MUSIC, A_NOTES, A_PRIV, A_BROWSER, A_TODO, A_SHEETS, A_ASSIST, A_TIPS, A_SOL, A_CHESS, A_SUDOKU, A_DOCS, A_SLIDES, A_WEATHER, A_NEWS, A_SNIP, A_SEC, A_DISK, A_BACKUP, A_TIMER, NAPP };
+enum { A_FILES, A_TERM, A_EDIT, A_CALC, A_PAINT, A_CLOCK, A_CAL, A_TASK, A_SET, A_STORE, A_ABOUT, A_SNAKE, A_MINES, A_PIANO, A_PHOTOS, A_2048, A_TTT, A_MUSIC, A_NOTES, A_PRIV, A_BROWSER, A_TODO, A_SHEETS, A_ASSIST, A_TIPS, A_SOL, A_CHESS, A_SUDOKU, A_DOCS, A_SLIDES, A_WEATHER, A_NEWS, A_SNIP, A_SEC, A_DISK, A_BACKUP, A_TIMER, NCORE };
+#define NMAX 128
+static int napp = NCORE;
+#define NAPP napp
 typedef struct { const char *name, *cmd, *desc; int cw, ch, store; } AppInfo;
-static const AppInfo AI[NAPP] = {
+typedef struct { const char *name, *cmd, *desc; int cw, ch, store; uint32_t c1, c2; const char *glyph;
+                 void (*open)(void); void (*draw)(int, int, int, int); void (*mouse)(int, int, int);
+                 void (*key)(char); void (*tick)(void); } ExtApp;
+static const ExtApp *EXT[NMAX];                         /* plug-in apps (index >= NCORE) */
+static AppInfo AI[NMAX] = {
     { "Files", "files", "Browse and manage your files", 560, 400, 0 },
     { "Terminal", "terminal", "The tsh command line", 0, 0, 0 },
     { "Text Editor", "editor", "Write notes and text files", 600, 420, 0 },
@@ -250,19 +257,69 @@ static const AppInfo AI[NAPP] = {
     { "Timer & Alarms", "timer", "Timers, alarms and focus sessions", 440, 420, 0 },
 };
 typedef struct { int x, y, w, h, open, min, inst; } Win;
-static Win W[NAPP];
-static int Z[NAPP], NZ;
+static Win W[NMAX];
+static int Z[NMAX], NZ;
 static int top_app(void) { for (int i = NZ - 1; i >= 0; i--) if (!W[Z[i]].min) return Z[i]; return -1; }
 
+
+/* ---------------------------------------------------------------- app icons: built-in art, or generated for plug-in apps */
+static void grad_rrect(int x, int y, int w, int h, int r, uint32_t c1, uint32_t c2, unsigned a) {
+    if (r * 2 > w) r = w / 2; if (r * 2 > h) r = h / 2; if (r > MAXR) r = MAXR;
+    for (int j = 0; j < h; j++) {
+        int py = y + j; if ((unsigned)py >= (unsigned)FH) continue;
+        uint32_t c = blend(c1, c2, (uint32_t)(j * 255 / (h > 1 ? h - 1 : 1)));
+        for (int i = 0; i < w; i++) { int px = x + i; if ((unsigned)px >= (unsigned)FW) continue; unsigned cv = rcov(i, j, w, h, r); if (cv) bl(tgt + py * FW + px, c, a * cv / 255); }
+    }
+}
+static void aicon(int a, int kind, int x, int y, unsigned alpha) {   /* kind 0 = 22 px, 1 = 50 px, 2 = 72 px */
+    if (a < NICON) { blit(kind == 0 ? ICON_T[a] : kind == 1 ? ICON_S[a] : ICON_L[a], x, y, alpha); return; }
+    const ExtApp *e = EXT[a]; int s = kind == 0 ? 22 : kind == 1 ? 50 : 72;
+    uint32_t c1 = e ? e->c1 : 0x64748B, c2 = e ? e->c2 : 0x334155;
+    grad_rrect(x, y, s, s, s * 235 / 1000 + 1, c1, c2, alpha);
+    shade(x + s / 6, y + 1, s - s / 3, s / 3, 0xFFFFFF, alpha / 10);
+    rstroke(x, y, s, s, s * 235 / 1000 + 1, 0xFFFFFF, alpha / 5);
+    const char *g = e && e->glyph ? e->glyph : "?";
+    const Font *f = kind == 0 ? &F_SM : kind == 1 ? &F_TITLE : &F_MID;
+    ftc(x + s / 2, y + (s - f->h) / 2, g, 0xFFFFFF, f);
+}
 #include "apps2.c"
 #include "apps3.c"
 #include "net.c"
+#include "crypto.c"
+#include "tls.c"
 #include "browser.c"
 #include "apps4.c"
 #include "apps5.c"
 #include "apps6.c"
 #include "extra.c"
 #include "apps7.c"
+#include "apps8.c"
+#include "apps9.c"
+#include "extA.c"
+#include "extB.c"
+#include "extC.c"
+#include "extD.c"
+
+/* ---------------------------------------------------------------- plug-in apps */
+static void ext_register(const ExtApp *t, int n) {
+    for (int i = 0; i < n && napp < NMAX; i++) {
+        AI[napp].name = t[i].name; AI[napp].cmd = t[i].cmd; AI[napp].desc = t[i].desc;
+        AI[napp].cw = t[i].cw; AI[napp].ch = t[i].ch; AI[napp].store = t[i].store; EXT[napp] = &t[i]; napp++;
+    }
+}
+static const ExtApp EXT_EXTRA[] = {
+    { "Contacts", "contacts", "Your address book", 520, 440, 0, 0x60A5FA, 0x1E40AF, "@", contacts_open, contacts_draw, contacts_mouse, contacts_key, contacts_tick },
+    { "Converter", "convert", "Length, weight, temperature, data", 440, 420, 0, 0x34D399, 0x065F46, "<>", convert_open, convert_draw, convert_mouse, convert_key, convert_tick },
+    { "Scientific", "scientific", "Scientific calculator", 360, 500, 0, 0xFB923C, 0x9A3412, "fx", calcsci_open, calcsci_draw, calcsci_mouse, calcsci_key, calcsci_tick },
+    { "World Clock", "worldclock", "Time around the world", 520, 400, 0, 0x1F2937, 0x030712, "24", worldclock_open, worldclock_draw, worldclock_mouse, worldclock_key, worldclock_tick },
+    { "Characters", "characters", "Symbols and text faces", 480, 420, 0, 0xF472B6, 0x9D174D, ":)", emoji_open, emoji_draw, emoji_mouse, emoji_key, emoji_tick },
+    { "Reader", "reader", "Read your documents", 600, 460, 0, 0xE2E8F0, 0x64748B, "Aa", reader_open, reader_draw, reader_mouse, reader_key, reader_tick },
+    { "Wikipedia", "wikipedia", "Read Wikipedia articles", 640, 480, 0, 0xF8FAFC, 0x94A3B8, "W", wiki_open, wiki_draw, wiki_mouse, wiki_key, wiki_tick },
+    { "Search", "search", "Search the web", 640, 480, 0, 0x22D3EE, 0x4F46E5, "?", search_open, search_draw, search_mouse, search_key, search_tick },
+    { "News Reader", "headlines", "Today's headlines", 560, 480, 0, 0xF87171, 0x991B1B, "N", headlines_open, headlines_draw, headlines_mouse, headlines_key, headlines_tick },
+    { "Dictionary", "dictionary", "Look up any word", 520, 440, 0, 0xA78BFA, 0x5B21B6, "Dd", dict_open, dict_draw, dict_mouse, dict_key, dict_tick },
+    { "Network", "network", "Your connection, IP and speed", 520, 440, 0, 0x38BDF8, 0x0C4A6E, "IP", netinfo_open, netinfo_draw, netinfo_mouse, netinfo_key, netinfo_tick },
+};
 
 /* ---------------------------------------------------------------- Terminal */
 #define TCOLS 74
@@ -631,7 +688,7 @@ static void task_draw(int x, int y, int w, int h) {
     for (int a = 0; a < NAPP; a++) if (W[a].open) {
         int ry = y + 242 + row * 36; if (ry > y + h - 36) break;
         rrect(x + 12, ry, w - 24, 32, 8, 0xFFFFFF, 12);
-        blit(ICON_T[a], x + 22, ry + 5, 255); ftext(x + 54, ry + 7, AI[a].name, C_TXT, &F_UI);
+        aicon(a, 0, x + 22, ry + 5, 255); ftext(x + 54, ry + 7, AI[a].name, C_TXT, &F_UI);
         if (W[a].min) ftext(x + 200, ry + 7, "minimised", C_FAINT, &F_SM);
         if (a != A_TASK) button(x + w - 104, ry + 3, 84, 26, "End task", 2);
         row++;
@@ -685,7 +742,7 @@ static void store_draw(int x, int y, int w, int h) {
     for (int a = 0; a < NAPP; a++) if (AI[a].store) {
         int cx, cy, cw; store_card(k, w, &cx, &cy, &cw); cx += x; cy += y;
         rrect(cx, cy, cw, 110, 14, C_PANEL, 235); rstroke(cx, cy, cw, 110, 14, 0xFFFFFF, 25);
-        blit(ICON_S[a], cx + 12, cy + 12, 255);
+        aicon(a, 1, cx + 12, cy + 12, 255);
         ftext(cx + 72, cy + 16, AI[a].name, C_TXT, &F_UIB);
         ftext(cx + 72, cy + 38, "Tenketsu Systems", C_FAINT, &F_SM);
         if (inst_app == a) {
@@ -724,6 +781,8 @@ static void about_draw(int x, int y, int w, int h) {
 
 /* ================================================================== app dispatch */
 static void app_open_cb(int a) {
+    if (a >= NCORE) { if (EXT[a] && EXT[a]->open) EXT[a]->open(); return; }
+
     switch (a) {
     case A_TERM: term_open(); break; case A_EDIT: edit_open(); break; case A_FILES: files_open(); break;
     case A_CALC: calc_open(); break; case A_PAINT: paint_open(); break; case A_SNAKE: snake_open(); break;
@@ -733,6 +792,8 @@ static void app_open_cb(int a) {
     }
 }
 static void app_draw(int a, int x, int y, int w, int h) {
+    if (a >= NCORE) { if (EXT[a] && EXT[a]->draw) EXT[a]->draw(x, y, w, h); return; }
+
     switch (a) {
     case A_TERM: term_draw(x, y, w, h); break; case A_EDIT: edit_draw(x, y, w, h); break; case A_FILES: files_draw(x, y, w, h); break;
     case A_CALC: calc_draw(x, y, w, h); break; case A_PAINT: paint_draw(x, y, w, h); break; case A_SNAKE: snake_draw(x, y, w, h); break;
@@ -744,6 +805,8 @@ static void app_draw(int a, int x, int y, int w, int h) {
     }
 }
 static void app_mouse(int a, int lx, int ly, int kind, int w, int h) {
+    if (a >= NCORE) { if (EXT[a] && EXT[a]->mouse) EXT[a]->mouse(lx, ly, kind); return; }
+
     switch (a) {
     case A_EDIT: edit_mouse(lx, ly, kind, w); break; case A_FILES: files_mouse(lx, ly, kind, w); break;
     case A_CALC: calc_mouse(lx, ly, kind, w, h); break; case A_PAINT: paint_mouse(lx, ly, kind); break;
@@ -754,6 +817,8 @@ static void app_mouse(int a, int lx, int ly, int kind, int w, int h) {
     }
 }
 static void app_key(int a, char c) {
+    if (a >= NCORE) { if (EXT[a] && EXT[a]->key) EXT[a]->key(c); return; }
+
     switch (a) {
     case A_TERM: term_key(c); break; case A_EDIT: edit_key(c); break; case A_CALC: calc_key(c); break; case A_SNAKE: snake_key(c); break;
     case A_CLOCK: clock_key(c); break; case A_CAL: cal_key(c); break; case A_MINES: mines_key(c); break;
@@ -762,6 +827,8 @@ static void app_key(int a, char c) {
     }
 }
 static void app_tick(int a) {
+    if (a >= NCORE) { if (EXT[a] && EXT[a]->tick) EXT[a]->tick(); return; }
+
     switch (a) {
     case A_SNAKE: snake_tick(); break; case A_STORE: store_tick(); break;
     case A_CLOCK: clock_tick(); break; case A_CAL: cal_tick(); break; case A_MINES: mines_tick(); break;
@@ -804,7 +871,7 @@ static void draw_window(int a) {
         aadisc(cx, cy, 7, f || inr(mx, my, x + 10, y + 8, 70, 24) ? LIGHT[i] : 0x4B5563, 255);
         if (inr(mx, my, x + 10, y + 8, 70, 24)) { if (i == 0) { tline(cx - 3, cy - 3, cx + 3, cy + 3, 2, 0x5A0F0B); tline(cx - 3, cy + 3, cx + 3, cy - 3, 2, 0x5A0F0B); } else if (i == 1) fill(cx - 3, cy, 7, 2, 0x6B4A07); else { fill(cx - 3, cy, 7, 2, 0x0B4A14); fill(cx, cy - 3, 2, 7, 0x0B4A14); } }
     }
-    blit(ICON_T[a], x + ww / 2 - ftw(AI[a].name, &F_UIB) / 2 - 30, y + 9, f ? 255 : 150);
+    aicon(a, 0, x + ww / 2 - ftw(AI[a].name, &F_UIB) / 2 - 30, y + 9, f ? 255 : 150);
     ftc(x + ww / 2, y + (TITLEH - F_UIB.h) / 2, AI[a].name, f ? C_TXT : C_DIM, &F_UIB);
     app_draw(a, x + 1, y + TITLEH + 1, ww - 2, hh - TITLEH - 2);
 }
@@ -855,7 +922,7 @@ static int dock_items(int *out) {
 static void dock_geom(int n, int *dx, int *dy, int *dw, int *dh) { *dw = n * DS + (n - 1) * DG + 32 + (n > DOCK_PINNED ? 12 : 0); *dh = DS + 22; *dx = (FW - *dw) / 2; *dy = FH - *dh - 10; }
 static int dock_x(int i, int dx) { return dx + 16 + i * (DS + DG) + (i >= DOCK_PINNED ? 12 : 0); }
 static void draw_dock(void) {
-    int it[NAPP + DOCK_PINNED], n = dock_items(it), dx, dy, dw, dh; dock_geom(n, &dx, &dy, &dw, &dh);
+    int it[NMAX + DOCK_PINNED], n = dock_items(it), dx, dy, dw, dh; dock_geom(n, &dx, &dy, &dw, &dh);
     shadow(dx, dy, dw, dh, 22);
     glass(dx, dy, dw, dh, 22, 0x0A0E1A, 140, 255);
     rstroke(dx, dy, dw, dh, 22, 0xFFFFFF, 45);
@@ -864,8 +931,8 @@ static void draw_dock(void) {
     if (inr(mx, my, dx, dy - 20, dw, dh + 20)) for (int i = 0; i < n; i++) if (inr(mx, my, dock_x(i, dx) - DG / 2, dy - 20, DS + DG, dh + 20)) hv = i;
     for (int i = 0; i < n; i++) {
         int a = it[i], ix = dock_x(i, dx), iy = dy + 11;
-        if (i == hv && dock_mag) blit(ICON_L[a], ix + DS / 2 - 36, iy + DS - 72 - 8, 255);
-        else blit(ICON_S[a], ix, iy, 255);
+        if (i == hv && dock_mag) aicon(a, 2, ix + DS / 2 - 36, iy + DS - 72 - 8, 255);
+        else aicon(a, 1, ix, iy, 255);
         if (W[a].open) aadisc(ix + DS / 2, dy + dh - 5, 2, 0xFFFFFF, 220);
     }
     if (hv >= 0) {
@@ -875,7 +942,7 @@ static void draw_dock(void) {
     }
 }
 static int dock_hit(int x, int y) {
-    int it[NAPP + DOCK_PINNED], n = dock_items(it), dx, dy, dw, dh; dock_geom(n, &dx, &dy, &dw, &dh);
+    int it[NMAX + DOCK_PINNED], n = dock_items(it), dx, dy, dw, dh; dock_geom(n, &dx, &dy, &dw, &dh);
     if (!inr(x, y, dx, dy, dw, dh)) return -2;
     for (int i = 0; i < n; i++) if (inr(x, y, dock_x(i, dx) - DG / 2, dy, DS + DG, dh)) return it[i];
     return -1;
@@ -911,7 +978,7 @@ static void draw_launcher(void) {
     for (int a = 0; a < NAPP; a++) if (lmatch(a)) {
         int x, y; launcher_geom(k, &x, &y);
         if (k == lsel || inr(mx, my, x - 14, y - 10, 100, 110)) rrect(x - 14, y - 10, 100, 112, 18, 0xFFFFFF, k == lsel ? 40 : 22);
-        blit(ICON_L[a], x, y, 255);
+        aicon(a, 2, x, y, 255);
         ftc(x + 36, y + 78, AI[a].name, C_TXT, &F_SM);
         k++;
     }
@@ -1067,8 +1134,11 @@ static void desktop(void) {
     WALLS[1] = (const uint32_t *)_binary_wall1_raw_start; BLURS[1] = (const uint32_t *)_binary_wall1b_raw_start;
     set_wallpaper(0);
     bb = kmalloc((uint32_t)(FW * FH * 4)); tgt = bb;
+    ext_register(EXT_EXTRA, (int)(sizeof(EXT_EXTRA) / sizeof(EXT_EXTRA[0])));
+    ext_register(EXT_A, 10); ext_register(EXT_B, 10); ext_register(EXT_C, 10); ext_register(EXT_D, 10);
     for (int a = 0; a < NAPP; a++) W[a].inst = !AI[a].store;
     fs_init();
+    { int r = crypto_selftest(); dbg("Tenketsu crypto self-test: "); dbg(r == 31 ? "ALL PASS" : "FAIL"); dbgn("  mask=", (uint32_t)r); }
     outc = term_putc; clearfn = term_clear; out_width = TCOLS; extra_cmd = term_extra;
     splash();
     uint32_t last = 0;

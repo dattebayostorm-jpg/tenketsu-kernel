@@ -3,7 +3,7 @@
  * (text, headings, paragraphs, lists, links), word-wrapped with our fonts, clickable links, history.
  * https sites are opened through FrogFind (a public service that serves simplified pages over plain http).
  */
-#define HCAP (384 * 1024)
+#define HCAP (2 * 1024 * 1024)
 #define NITEM 9000
 #define NLINK 600
 #define LINKLEN 300
@@ -14,7 +14,7 @@ static BItem *items; static int nitems;
 static char (*links)[LINKLEN]; static int nlinks;
 static char b_url[LINKLEN], b_host[128], b_title[96], b_status[96];
 static char b_hist[8][LINKLEN]; static int b_nhist;
-static int b_scroll, b_doch, b_focus = 1, b_loading, b_home = 1;
+static int b_scroll, b_doch, b_focus = 1, b_loading, b_home = 1, b_secure;
 static char b_bar[LINKLEN]; static int b_barn;
 static int lrx[NLINK > 300 ? 300 : NLINK][5]; static int nlr;  /* link hit boxes: x y w h id */
 
@@ -123,7 +123,16 @@ static void urlenc(const char *s, char *o, int max) {
 static void b_navigate(const char *url, int push);
 static void b_fetch(const char *url0, int redirects) {
     char url[LINKLEN]; scpy(url, url0, LINKLEN);
-    if (kstarts(url, "https://")) {               /* no TLS yet: read it through FrogFind's plain-http reader */
+    uint32_t got = 0; b_secure = 0;
+    if (kstarts(url, "https://")) {               /* our own TLS 1.3 first; FrogFind's plain-http reader as a fallback */
+        char hst[128]; const char *q = url + 8; int k = 0; while (*q && *q != '/' && *q != ':' && k < 127) hst[k++] = *q++; hst[k] = 0;
+        while (*q && *q != '/') q++;
+        const char *pth = *q ? q : "/";
+        if (!net_up) net_init();
+        scpy(b_status, "secure connection to ", 96); scat(b_status, hst);
+        uint32_t ip2 = net_found ? dns_resolve(hst) : 0;
+        if (ip2 && tls_get(ip2, hst, pth, hbuf, HCAP - 1, &got) == 0 && got) { b_secure = 1; scpy(b_url, url, LINKLEN); scpy(b_host, hst, 128); goto have_resp; }
+        got = 0;
         char enc[LINKLEN]; urlenc(url, enc, LINKLEN - 40); scpy(url, "http://frogfind.com/read.php?a=", LINKLEN); scat(url, enc);
     }
     scpy(b_url, url, LINKLEN);
@@ -140,8 +149,8 @@ static void b_fetch(const char *url0, int redirects) {
     scpy(req, "GET ", 700); scat(req, path); scat(req, " HTTP/1.0\r\nHost: "); scat(req, b_host);
     scat(req, "\r\nUser-Agent: TenketsuBrowser/0.1 (Tenketsu OS; from scratch)\r\nAccept: text/html, text/plain\r\nConnection: close\r\n\r\n");
     scpy(b_status, "loading ", 96); scat(b_status, b_host);
-    uint32_t got = 0;
     if (tcp_get(ip, port, req, hbuf, HCAP - 1, &got) < 0 || !got) { b_msg_page("Can't connect", "The server did not answer.\nIt may be down, or it only works with https."); return; }
+have_resp:
     hbuf[got] = 0;
     /* status line + headers */
     char *h = (char *)hbuf; int code = 0, i = 0;
@@ -158,7 +167,7 @@ static void b_fetch(const char *url0, int redirects) {
     if (is_text) text_parse(h + body, (int)got - body); else html_parse(h + body, (int)got - body);
     if (!b_title[0]) scpy(b_title, b_host, 96);
     if (code >= 400) { char t[40] = "Error "; char nb[8]; num_str((uint32_t)code, nb); scat(t, nb); scpy(b_title, t, 96); }
-    char kb[16]; num_str(got / 1024, kb); scpy(b_status, "done - ", 96); scat(b_status, kb); scat(b_status, " KB from "); scat(b_status, b_host);
+    char kb[16]; num_str(got / 1024, kb); scpy(b_status, b_secure ? "encrypted (TLS 1.3, certificate not verified) - " : "done - ", 96); scat(b_status, kb); scat(b_status, " KB from "); scat(b_status, b_host);
 }
 static void b_navigate(const char *url, int push) {
     if (push && b_url[0] && !b_home) { if (b_nhist == 8) { for (int i = 1; i < 8; i++) scpy(b_hist[i - 1], b_hist[i], LINKLEN); b_nhist = 7; } scpy(b_hist[b_nhist++], b_url, LINKLEN); }
@@ -193,7 +202,8 @@ static void browser_draw(int x, int y, int w, int h) {
     int ax = x + 120, aw = w - 132;
     rrect(ax, y + 8, aw, 30, 15, b_focus ? 0x0B1220 : 0x1E293B, 240); rstroke(ax, y + 8, aw, 30, 15, b_focus ? ACC : 0xFFFFFF, b_focus ? 255 : 40);
     int secure = 0; (void)secure;
-    blit(ICON_T[A_BROWSER], ax + 8, y + 12, 255);
+    if (b_secure && !b_home) { rrect(ax + 8, y + 13, 20, 20, 6, 0x22C55E, 255); fill(ax + 13, y + 22, 10, 8, 0xFFFFFF); rstroke(ax + 14, y + 16, 8, 9, 4, 0xFFFFFF, 255); }
+    else blit(ICON_T[A_BROWSER], ax + 8, y + 12, 255);
     b_bar[b_barn] = 0;
     if (b_barn || !b_focus) ftext(ax + 38, y + 14, b_barn ? b_bar : "", C_TXT, &F_UI);
     else ftext(ax + 38, y + 14, "Search the web or type an address", C_FAINT, &F_UI);
@@ -304,4 +314,64 @@ static int net_cmd(char *line) {
         putc('\n'); return 1;
     }
     return 0;
+}
+
+/* ---------------------------------------------------------------- web_get: simple internet API for apps
+ * Fetches a URL (http://..., or https://... through FrogFind's reader until TLS lands) and returns the BODY length
+ * written to out (0-terminated), or -1 on error. Follows redirects. Blocking (a few seconds at most). */
+static uint8_t *wg_buf;
+static int web_get(const char *url0, char *out, int cap) {
+    if (!wg_buf) wg_buf = kmalloc(HCAP);
+    char url[LINKLEN]; scpy(url, url0, LINKLEN);
+    for (int hop = 0; hop < 4; hop++) {
+        uint32_t got = 0; char host[128];
+        if (kstarts(url, "https://")) {
+            const char *q = url + 8; int k = 0; while (*q && *q != '/' && *q != ':' && k < 127) host[k++] = *q++; host[k] = 0;
+            while (*q && *q != '/') q++;
+            if (!net_up) net_init();
+            uint32_t ip2 = net_found ? dns_resolve(host) : 0;
+            if (ip2 && tls_get(ip2, host, *q ? q : "/", wg_buf, HCAP - 1, &got) == 0 && got) goto wg_have;
+            got = 0;
+        }
+        if (kstarts(url, "https://")) { char enc[LINKLEN]; urlenc(url, enc, LINKLEN - 40); scpy(url, "http://frogfind.com/read.php?a=", LINKLEN); scat(url, enc); }
+        if (!kstarts(url, "http://")) { char t[LINKLEN]; scpy(t, "http://", LINKLEN); scat(t, url); scpy(url, t, LINKLEN); }
+        const char *p = url + 7; int hn = 0, port = 80;
+        while (*p && *p != '/' && *p != ':' && hn < 127) host[hn++] = *p++; host[hn] = 0;
+        if (*p == ':') { p++; port = 0; while (*p >= '0' && *p <= '9') port = port * 10 + (*p++ - '0'); }
+        const char *path = *p ? p : "/";
+        if (!net_up) net_init();
+        if (!net_found) return -1;
+        uint32_t ip = dns_resolve(host); if (!ip) return -1;
+        static char req[700];
+        scpy(req, "GET ", 700); scat(req, path); scat(req, " HTTP/1.0\r\nHost: "); scat(req, host);
+        scat(req, "\r\nUser-Agent: curl/8.0 (Tenketsu OS)\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+        if (tcp_get(ip, port, req, wg_buf, HCAP - 1, &got) < 0 || !got) return -1;
+wg_have:
+        wg_buf[got] = 0; char *h = (char *)wg_buf;
+        int code = 0, i = 0; while (i < (int)got && h[i] != ' ') i++; while (i < (int)got && h[i] == ' ') i++; while (i < (int)got && h[i] >= '0' && h[i] <= '9') code = code * 10 + (h[i++] - '0');
+        int body = -1; char loc[LINKLEN]; loc[0] = 0;
+        for (int k = 0; k + 3 < (int)got; k++) {
+            if (h[k] == '\r' && h[k + 1] == '\n' && h[k + 2] == '\r' && h[k + 3] == '\n') { body = k + 4; break; }
+            if (h[k] == '\n' && ieq(h + k + 1, "location:", 9)) { int s = k + 10; while (h[s] == ' ') s++; int L = 0; while (h[s] && h[s] != '\r' && h[s] != '\n' && L < LINKLEN - 1) loc[L++] = h[s++]; loc[L] = 0; }
+        }
+        if (body < 0) return -1;
+        if (code >= 300 && code < 400 && loc[0]) { if (loc[0] == '/') { char t[LINKLEN]; scpy(t, "http://", LINKLEN); scat(t, host); scat(t, loc); scpy(url, t, LINKLEN); } else scpy(url, loc, LINKLEN); continue; }
+        int n = (int)got - body; if (n > cap - 1) n = cap - 1;
+        kmemcpy(out, h + body, (uint32_t)n); out[n] = 0;
+        return n;
+    }
+    return -1;
+}
+/* strip HTML to plain text (for apps): returns length */
+static int html_to_text(const char *h, int n, char *out, int cap) {
+    if (!items) browser_open();
+    html_parse(h, n);
+    int k = 0;
+    for (int i = 0; i < nitems && k < cap - 2; i++) {
+        if (items[i].fl & 3) { if (k && k < cap - 2) out[k++] = '\n'; }
+        const char *w = dtext + items[i].off; int L = items[i].len;
+        if (k + L + 1 >= cap) break;
+        kmemcpy(out + k, w, (uint32_t)L); k += L; out[k++] = ' ';
+    }
+    out[k] = 0; return k;
 }

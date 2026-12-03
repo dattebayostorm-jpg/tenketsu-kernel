@@ -283,3 +283,21 @@ static int tcp_get(uint32_t ip, int port, const char *req, uint8_t *buf, uint32_
     tst = T_CLOSED; *outlen = tin_len;
     return 0;
 }
+
+/* ------------------------------------------------------------------ streaming TCP (used by TLS) */
+static int tcp_open(uint32_t ip, int port, uint8_t *buf, uint32_t cap) {
+    { char b[24], t[72]; ip_str(ip, b); scpy(t, "connect  ", 72); scat(t, b); scat(t, " port "); char pn[8]; num_str((uint32_t)port, pn); scat(t, pn); net_log(t, ""); }
+    t_rip = ip; t_rport = port; t_lport = 40000 + (int)(ticks % 20000); tbuf_in = buf; tin_len = 0; tin_cap = cap;
+    snd_nxt = ticks * 2654435761u; rcv_nxt = 0; tst = T_SYN;
+    for (int tries = 0; tries < 3 && tst == T_SYN; tries++) { tcp_send(TF_SYN, 0, 0); uint32_t t0 = ticks; while (ticks - t0 < 150 && tst == T_SYN) net_poll(); }
+    if (tst != T_EST) { tst = T_CLOSED; return 0; }
+    return 1;
+}
+static void tcp_write(const uint8_t *d, int n) {
+    while (n > 0 && tst == T_EST) { int k = n > 1400 ? 1400 : n; tcp_send(TF_PSH | TF_ACK, d, k); snd_nxt += (uint32_t)k; d += k; n -= k; net_poll(); }
+}
+static void tcp_close(void) { if (tst == T_EST) tcp_send(TF_RST | TF_ACK, 0, 0); tst = T_CLOSED; }
+/* serial port debug log (COM1) - CI captures it */
+static void ser_putc(char c) { for (int i = 0; i < 100000 && !(inb(0x3FD) & 0x20); i++) ; outb(0x3F8, (uint8_t)c); }
+static void dbg(const char *s) { while (*s) ser_putc(*s++); }
+static void dbgn(const char *s, uint32_t v) { dbg(s); char b[12]; num_str(v, b); dbg(b); dbg("\n"); }

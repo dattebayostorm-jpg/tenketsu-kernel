@@ -3,7 +3,7 @@
 set -u
 ISO=${1:-tenketsu-kernel.iso}
 mkdir -p shots /tmp/v
-qemu-system-i386 -cdrom "$ISO" -m 256 -vga std -display none -nic user,model=rtl8139 -rtc base=localtime \
+qemu-system-i386 -cdrom "$ISO" -m 256 -vga std -display none -nic user,model=rtl8139 -serial file:/tmp/serial.log -rtc base=localtime \
   -qmp unix:/tmp/q.sock,server,nowait -qmp unix:/tmp/r.sock,server,nowait &
 QPID=$!
 sleep 1.5
@@ -86,6 +86,8 @@ launch tips; sleep 0.5; shot 38-tips
 launch weather; sleep 4; shot 39-weather
 launch news; sleep 6; shot 40-news
 launch snip; sleep 0.5; click 263 146; sleep 4; shot 41-snip
+launch browser; sleep 0.5; typ "https://example.com"; sleep 8; shot 46-https-example
+typ "https://en.wikipedia.org/wiki/India"; sleep 15; shot 47-https-wikipedia
 launch security; sleep 0.6; shot 42-security
 launch disk; sleep 0.5; shot 43-disk
 launch backup; sleep 0.5; shot 44-backup
@@ -99,4 +101,4 @@ RATE=$(python3 -c "print(max(1.0, $N/($T1-$T0)))")
 echo "frames: $N  rate: $RATE"
 ffmpeg -loglevel error -y -framerate "$RATE" -pattern_type glob -i "/tmp/v/*.ppm" -vf "fps=30,format=yuv420p" -c:v libx264 -crf 20 shots/tenketsu-os-demo.mp4
 kill $QPID 2>/dev/null
-ls -la shots
+echo "=== serial log ==="; cat /tmp/serial.log 2>/dev/null; ls -la shots
