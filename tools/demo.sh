@@ -16,7 +16,7 @@ echo '{"execute":"qmp_capabilities"}' >&3; echo '{"execute":"qmp_capabilities"}'
 q()  { echo "$1" >&3; }
 shot() { rm -f /tmp/$1.ppm; q "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"/tmp/$1.ppm\"}}"; for i in $(seq 40); do [ -s /tmp/$1.ppm ] && break; sleep 0.1; done; sleep 0.3; convert /tmp/$1.ppm shots/$1.png; echo "shot $1"; }
 key() { q "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[{\"type\":\"qcode\",\"data\":\"$1\"}]}}"; sleep 0.09; }
-typ() { echo "$1" | sed 's/./&\n/g' | while IFS= read -r ch; do case "$ch" in " ") key spc;; "*") q '{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"shift"},{"type":"qcode","data":"8"}]}}'; sleep 0.09;; "") ;; *) key "$ch";; esac; done; key ret; sleep 0.6; }
+typ() { echo "$1" | sed 's/./&\n/g' | while IFS= read -r ch; do case "$ch" in " ") key spc;; "*") q '{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"shift"},{"type":"qcode","data":"8"}]}}'; sleep 0.09;; ".") key dot;; "-") key minus;; "/") key slash;; "") ;; *) key "$ch";; esac; done; key ret; sleep 0.6; }
 CX=512; CY=384
 mv() { q "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"rel\",\"data\":{\"axis\":\"x\",\"value\":$1}},{\"type\":\"rel\",\"data\":{\"axis\":\"y\",\"value\":$2}}]}}"; sleep 0.04; }
 go() { # glide to an absolute point
@@ -37,25 +37,30 @@ touch /tmp/rec
 RPID=$!
 T0=$(date +%s.%N)
 
-sleep 1.5; shot 0-splash
-sleep 3.5; shot 1-desktop
-click 52 420; sleep 1; shot 2-about                     # About
-click 742 185                                            # close it
-click 52 52; sleep 0.5                                   # Terminal
-typ sysinfo; typ "calc 12 * 34"; typ date; typ help; shot 3-terminal
-typ clear; typ "open paint"; sleep 0.8                   # Terminal opens Paint
-click 451 159                                            # cyan
-drag 330 240 560 240; drag 445 240 445 420               # a T
-click 361 159                                            # red
-home; go 600 300; btn true; go 640 330; go 660 380; go 640 430; go 600 450; go 560 430; go 540 380; go 560 330; go 600 300; btn false
-sleep 0.4; shot 4-paint
-click 52 236; sleep 0.8                                  # Snake
-key down; sleep 0.5; key a; sleep 9; shot 5-snake                # A = the AI autopilot plays
-click 52 328; sleep 2.5                                  # System
-drag 700 305 640 200; sleep 1.5; shot 6-system           # drag the window by its title bar
-click 66 748; sleep 0.8; shot 7-menu                     # start menu
-click 200 748; sleep 1.5; shot 8-final
-
+sleep 1.0; shot 0-splash
+sleep 2.5; shot 1-lock
+click 512 600; sleep 1.2; shot 2-desktop                 # unlock (toast slides in)
+launch() { click 60 15; sleep 0.4; typ "$1"; sleep 0.8; }  # top-left Tenketsu button opens the launcher; type + Enter
+click 60 15; sleep 0.4; key t; sleep 0.6; shot 3-launcher; key esc; sleep 0.3
+launch terminal; typ sysinfo; typ ls; typ "cat todo.txt"; shot 4-terminal
+launch files; sleep 0.5; shot 5-files
+launch text; typ "Hello from Tenketsu OS"; typ "Written from scratch."; shot 6-editor
+launch calc; typ "12*34"; sleep 0.4; shot 7-calculator
+launch paint
+home; go 340 230; btn true; go 560 230; btn false; home; go 450 230; btn true; go 450 430; btn false
+home; go 640 260; btn true; go 690 300; go 700 360; go 680 420; go 640 440; go 600 420; go 585 360; go 600 300; go 640 260; btn false
+sleep 0.4; shot 8-paint
+launch clock; sleep 1; shot 9-clock
+launch calendar; sleep 0.6; shot 10-calendar
+launch store; sleep 0.6; shot 11-store
+click 272 314; sleep 2.0; click 585 314; sleep 2.0; click 272 464; sleep 2.0; click 585 464; sleep 2.0; shot 12-store-installed
+launch snake; key a; sleep 6; shot 13-snake
+launch mines; sleep 0.5; shot 14-mines
+launch piano; key a; sleep 0.3; key d; sleep 0.3; shot 15-piano
+launch photos; sleep 0.6; shot 16-photos
+launch settings; sleep 0.5; click 378 181; sleep 0.3; click 588 301; sleep 0.8; shot 17-settings
+launch task; sleep 1.5; shot 18-tasks
+launch about; sleep 0.6; shot 19-about
 rm -f /tmp/rec; wait $RPID 2>/dev/null
 sleep 1
 T1=$(date +%s.%N)

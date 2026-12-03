@@ -1,0 +1,1109 @@
+/*
+ * Tenketsu OS desktop "Aurora" - graphics engine, window manager, shell UI and apps. Written from scratch.
+ * Included at the end of kernel.c (single translation unit, no libc).
+ */
+#include "assets.h"
+
+extern const uint8_t _binary_wall0_raw_start[], _binary_wall0b_raw_start[], _binary_wall1_raw_start[], _binary_wall1b_raw_start[];
+
+/* ================================================================== graphics engine */
+static uint32_t *fb, *bb, *tgt;
+static int FW, FH, FPITCH;
+static uint32_t ACC = 0x22D3EE;
+#define C_TXT 0xF1F5F9
+#define C_DIM 0x94A3B8
+#define C_FAINT 0x64748B
+#define C_PANEL 0x1A2035
+#define TOPH 30
+#define TITLEH 40
+
+static void cpy32(uint32_t *d, const uint32_t *s, uint32_t n) { __asm__ volatile("rep movsl" : "+D"(d), "+S"(s), "+c"(n) : : "memory"); }
+static void set32(uint32_t *d, uint32_t v, uint32_t n) { __asm__ volatile("rep stosl" : "+D"(d), "+c"(n) : "a"(v) : "memory"); }
+static void flip(void) {
+    if (FPITCH == FW) cpy32(fb, bb, (uint32_t)(FW * FH));
+    else for (int y = 0; y < FH; y++) cpy32(fb + y * FPITCH, bb + y * FW, (uint32_t)FW);
+}
+static inline uint32_t blend(uint32_t a, uint32_t b, uint32_t t) {
+    if (t >= 255) return b;
+    uint32_t rb = ((((a & 0xFF00FF) * (255 - t)) + ((b & 0xFF00FF) * t)) >> 8) & 0xFF00FF;
+    uint32_t g = ((((a & 0x00FF00) * (255 - t)) + ((b & 0x00FF00) * t)) >> 8) & 0x00FF00;
+    return rb | g;
+}
+static inline void bl(uint32_t *p, uint32_t c, uint32_t a) { if (a >= 255) *p = c; else if (a) *p = blend(*p, c, a); }
+static inline void pset(int x, int y, uint32_t c) { if ((unsigned)x < (unsigned)FW && (unsigned)y < (unsigned)FH) tgt[y * FW + x] = c; }
+static inline void pbl(int x, int y, uint32_t c, uint32_t a) { if ((unsigned)x < (unsigned)FW && (unsigned)y < (unsigned)FH) bl(&tgt[y * FW + x], c, a); }
+static void fill(int x, int y, int w, int h, uint32_t c) {
+    if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; }
+    if (x + w > FW) w = FW - x; if (y + h > FH) h = FH - y;
+    if (w <= 0 || h <= 0) return;
+    for (int j = 0; j < h; j++) set32(tgt + (y + j) * FW + x, c, (uint32_t)w);
+}
+static void shade(int x, int y, int w, int h, uint32_t c, uint32_t t) {
+    if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; }
+    if (x + w > FW) w = FW - x; if (y + h > FH) h = FH - y;
+    for (int j = 0; j < h; j++) { uint32_t *p = tgt + (y + j) * FW + x; for (int i = 0; i < w; i++) p[i] = blend(p[i], c, t); }
+}
+
+/* anti-aliased rounded corners: coverage of corner pixels, 4x4 supersampled, cached per radius */
+#define MAXR 40
+static uint8_t ctab[MAXR + 1][MAXR * MAXR], cdone[MAXR + 1];
+static unsigned corner(int r, int dx, int dy) {        /* dx,dy in 0..r-1 from the corner, (r,r) is the arc centre */
+    if (r <= 0) return 255;
+    if (r > MAXR) r = MAXR;
+    if (!cdone[r]) {
+        for (int y = 0; y < r; y++) for (int x = 0; x < r; x++) {
+            int n = 0;
+            for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
+                int px = x * 8 + sx * 2 + 1, py = y * 8 + sy * 2 + 1, cx = r * 8 - px, cy = r * 8 - py;
+                if (cx < 0 || cy < 0 || cx * cx + cy * cy <= r * r * 64) n++;
+            }
+            ctab[r][y * r + x] = (uint8_t)(n * 255 / 16);
+        }
+        cdone[r] = 1;
+    }
+    if (dx >= r || dy >= r) return 255;
+    return ctab[r][dy * r + dx];
+}
+static unsigned rcov(int i, int j, int w, int h, int r) {
+    if (i < 0 || j < 0 || i >= w || j >= h) return 0;
+    int dx = -1, dy = -1;
+    if (i < r) dx = i; else if (i >= w - r) dx = w - 1 - i;
+    if (j < r) dy = j; else if (j >= h - r) dy = h - 1 - j;
+    if (dx < 0 || dy < 0) return 255;
+    return corner(r, dx, dy);
+}
+static void rrect(int x, int y, int w, int h, int r, uint32_t c, unsigned a) {
+    if (w <= 0 || h <= 0) return;
+    if (r * 2 > w) r = w / 2; if (r * 2 > h) r = h / 2; if (r > MAXR) r = MAXR;
+    for (int j = 0; j < h; j++) {
+        int py = y + j; if ((unsigned)py >= (unsigned)FH) continue;
+        uint32_t *row = tgt + py * FW; int edge = j < r || j >= h - r;
+        for (int i = 0; i < w; i++) {
+            int px = x + i; if ((unsigned)px >= (unsigned)FW) continue;
+            unsigned cv = (edge || i < r || i >= w - r) ? rcov(i, j, w, h, r) : 255;
+            if (cv) bl(row + px, c, a * cv / 255);
+        }
+    }
+}
+static void rstroke(int x, int y, int w, int h, int r, uint32_t c, unsigned a) {
+    if (w <= 2 || h <= 2) return;
+    if (r * 2 > w) r = w / 2; if (r * 2 > h) r = h / 2; if (r > MAXR) r = MAXR;
+    int ri = r > 0 ? r - 1 : 0;
+    for (int j = 0; j < h; j++) {
+        int py = y + j; if ((unsigned)py >= (unsigned)FH) continue;
+        int band = j <= r || j >= h - 1 - r;
+        for (int i = 0; i < w; i++) {
+            if (!band && i > r && i < w - 1 - r) { i = w - 2 - r; continue; }
+            int px = x + i; if ((unsigned)px >= (unsigned)FW) continue;
+            int o = (int)rcov(i, j, w, h, r), in = (int)rcov(i - 1, j - 1, w - 2, h - 2, ri), cv = o - in;
+            if (cv > 0) bl(tgt + py * FW + px, c, a * (unsigned)cv / 255);
+        }
+    }
+}
+static void aadisc(int cx, int cy, int r, uint32_t c, unsigned a) { rrect(cx - r, cy - r, r * 2, r * 2, r, c, a); }
+static void shadow(int x, int y, int w, int h, int r) {
+    for (int k = 1; k <= 14; k++) rstroke(x - k, y - k + 7, w + 2 * k, h + 2 * k, r + k, 0x000000, (unsigned)(15 - k) * 6);
+}
+static void tline(int x0, int y0, int x1, int y1, int t, uint32_t c) {
+    int dx = x1 - x0, dy = y1 - y0, adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy, n = adx > ady ? adx : ady;
+    int r = t / 2; if (r < 1) r = 1;
+    if (n == 0) { aadisc(x0, y0, r, c, 255); return; }
+    for (int i = 0; i <= n; i += (r > 2 ? r / 2 : 1)) { int px = x0 + dx * i / n, py = y0 + dy * i / n; if (t <= 2) { pset(px, py, c); pset(px + 1, py, c); pset(px, py + 1, c); } else aadisc(px, py, r, c, 255); }
+    aadisc(x1, y1, r, c, 255);
+}
+
+/* glass = the blurred wallpaper behind a panel, tinted */
+static const uint32_t *wallp, *blurp;
+static void glass(int x, int y, int w, int h, int r, uint32_t tint, unsigned ta, unsigned a) {
+    if (w <= 0 || h <= 0) return;
+    if (r * 2 > w) r = w / 2; if (r * 2 > h) r = h / 2; if (r > MAXR) r = MAXR;
+    for (int j = 0; j < h; j++) {
+        int py = y + j; if ((unsigned)py >= (unsigned)FH) continue;
+        uint32_t *row = tgt + py * FW; const uint32_t *src = blurp + py * FW; int edge = j < r || j >= h - r;
+        for (int i = 0; i < w; i++) {
+            int px = x + i; if ((unsigned)px >= (unsigned)FW) continue;
+            unsigned cv = (edge || i < r || i >= w - r) ? rcov(i, j, w, h, r) : 255;
+            if (cv) bl(row + px, blend(src[px], tint, ta), a * cv / 255);
+        }
+    }
+}
+
+/* text */
+static int ftext(int x, int y, const char *s, uint32_t c, const Font *f) {
+    int x0 = x;
+    for (; *s; s++) {
+        unsigned ch = (unsigned char)*s; if (ch < 32 || ch > 126) ch = '?';
+        const int *g = f->g[ch - 32]; int w = g[2];
+        if (w) {
+            const unsigned char *a = f->a + g[3]; int gx = x + g[1];
+            for (int j = 0; j < f->h; j++) {
+                int py = y + j; if ((unsigned)py >= (unsigned)FH) continue;
+                uint32_t *row = tgt + py * FW; const unsigned char *ar = a + j * w;
+                for (int i = 0; i < w; i++) { unsigned v = ar[i]; if (v) { int px = gx + i; if ((unsigned)px < (unsigned)FW) bl(row + px, c, v); } }
+            }
+        }
+        x += g[0];
+    }
+    return x - x0;
+}
+static int ftw(const char *s, const Font *f) { int w = 0; for (; *s; s++) { unsigned ch = (unsigned char)*s; if (ch < 32 || ch > 126) ch = '?'; w += f->g[ch - 32][0]; } return w; }
+static void ftc(int cx, int y, const char *s, uint32_t c, const Font *f) { ftext(cx - ftw(s, f) / 2, y, s, c, f); }
+static void ftr(int rx, int y, const char *s, uint32_t c, const Font *f) { ftext(rx - ftw(s, f), y, s, c, f); }
+
+static void blit(const Img *im, int x, int y, unsigned alpha) {
+    for (int j = 0; j < im->h; j++) {
+        int py = y + j; if ((unsigned)py >= (unsigned)FH) continue;
+        const unsigned char *p = im->p + j * im->w * 4; uint32_t *row = tgt + py * FW;
+        for (int i = 0; i < im->w; i++, p += 4) {
+            unsigned a = p[3] * alpha / 255; if (!a) continue; int px = x + i; if ((unsigned)px >= (unsigned)FW) continue;
+            bl(row + px, ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2], a);
+        }
+    }
+}
+static int inr(int px, int py, int x, int y, int w, int h) { return px >= x && py >= y && px < x + w && py < y + h; }
+static int button(int x, int y, int w, int h, const char *label, int style) {
+    int hov = inr(mx, my, x, y, w, h);
+    uint32_t c = style == 1 ? ACC : style == 2 ? 0xEF4444 : 0x334155;
+    rrect(x, y, w, h, h / 2, c, hov ? 255 : (style ? 230 : 200));
+    if (!style) rstroke(x, y, w, h, h / 2, 0xFFFFFF, 30);
+    ftc(x + w / 2, y + (h - F_UIB.h) / 2, label, style == 1 ? 0x06121A : C_TXT, &F_UIB);
+    return 0;
+}
+static void num_str(uint32_t n, char *out) { char b[12]; int i = 0; if (!n) b[i++] = '0'; while (n) { b[i++] = (char)('0' + n % 10); n /= 10; } int j = 0; while (i) out[j++] = b[--i]; out[j] = 0; }
+static void scat(char *d, const char *s) { while (*d) d++; while (*s) *d++ = *s++; *d = 0; }
+static void scpy(char *d, const char *s, int max) { int i = 0; while (s[i] && i < max - 1) { d[i] = s[i]; i++; } d[i] = 0; }
+static void two(char *d, int n) { d[0] = (char)('0' + n / 10 % 10); d[1] = (char)('0' + n % 10); d[2] = 0; }
+
+/* PC speaker */
+static void beep_on(uint32_t hz) { if (hz < 20) hz = 20; uint32_t d = 1193180 / hz; outb(0x43, 0xB6); outb(0x42, (uint8_t)(d & 0xFF)); outb(0x42, (uint8_t)(d >> 8)); outb(0x61, (uint8_t)(inb(0x61) | 3)); }
+static void beep_off(void) { outb(0x61, (uint8_t)(inb(0x61) & 0xFC)); }
+
+/* wallpapers */
+#define NWALL 2
+static const uint32_t *WALLS[NWALL], *BLURS[NWALL];
+static const Img *WALL_THUMB[NWALL] = { &IMG_THUMB0, &IMG_THUMB1 };
+static const char *const WALL_NAME[NWALL] = { "Aurora", "Sunset" };
+static int wall_idx;
+static const uint32_t ACCENTS[6] = { 0x22D3EE, 0xA78BFA, 0xF472B6, 0xFB923C, 0x4ADE80, 0x60A5FA };
+static void set_wallpaper(int i) { if (i < 0 || i >= NWALL) return; wall_idx = i; wallp = WALLS[i]; blurp = BLURS[i]; }
+
+/* ================================================================== in-memory file system */
+#define NFILE 32
+#define FMAX 4096
+typedef struct { char name[28]; char data[FMAX]; int len, used; } File;
+static File FS[NFILE];
+static int fs_find(const char *n) { for (int i = 0; i < NFILE; i++) if (FS[i].used && kstreq(FS[i].name, n)) return i; return -1; }
+static int fs_create(const char *n) {
+    int i = fs_find(n); if (i >= 0) return i;
+    for (i = 0; i < NFILE; i++) if (!FS[i].used) { FS[i].used = 1; scpy(FS[i].name, n, 28); FS[i].len = 0; FS[i].data[0] = 0; return i; }
+    return -1;
+}
+static void fs_write(int i, const char *s, int n) { if (i < 0) return; if (n > FMAX - 1) n = FMAX - 1; kmemcpy(FS[i].data, s, (uint32_t)n); FS[i].data[n] = 0; FS[i].len = n; }
+static void fs_put(const char *n, const char *s) { fs_write(fs_create(n), s, (int)kstrlen(s)); }
+static int fs_count(void) { int c = 0; for (int i = 0; i < NFILE; i++) c += FS[i].used; return c; }
+static void fs_init(void) {
+    fs_put("readme.txt", "Welcome to Tenketsu OS!\n\nEverything you see - the kernel, the drivers, the graphics,\nthe windows and these apps - was written from scratch.\nNo Linux. No Windows. No libc.\n\nTry: open the Terminal and type  help\n");
+    fs_put("todo.txt", "- learn how an OS works\n- show Tenketsu OS to the world\n- beat the big labs\n");
+    fs_put("ideas.txt", "Tenketsu OS ideas:\n* real disk driver\n* networking\n* USB keyboard + mouse\n");
+}
+
+/* ================================================================== apps */
+enum { A_FILES, A_TERM, A_EDIT, A_CALC, A_PAINT, A_CLOCK, A_CAL, A_TASK, A_SET, A_STORE, A_ABOUT, A_SNAKE, A_MINES, A_PIANO, A_PHOTOS, NAPP };
+typedef struct { const char *name, *cmd, *desc; int cw, ch, store; } AppInfo;
+static const AppInfo AI[NAPP] = {
+    { "Files", "files", "Browse and manage your files", 560, 400, 0 },
+    { "Terminal", "terminal", "The tsh command line", 0, 0, 0 },
+    { "Text Editor", "editor", "Write notes and text files", 600, 420, 0 },
+    { "Calculator", "calculator", "Everyday maths", 300, 430, 0 },
+    { "Paint", "paint", "Draw with colours and brushes", 640, 440, 0 },
+    { "Clock", "clock", "Clock and stopwatch", 380, 390, 0 },
+    { "Calendar", "calendar", "Month view of your calendar", 420, 360, 0 },
+    { "Task Manager", "tasks", "Running apps and performance", 480, 400, 0 },
+    { "Settings", "settings", "Accent colour, wallpaper, dock", 540, 410, 0 },
+    { "App Store", "store", "Get more apps for Tenketsu OS", 640, 450, 0 },
+    { "About", "about", "About Tenketsu OS", 440, 400, 0 },
+    { "Snake", "snake", "Classic Snake - with an AI autopilot", 456, 344, 1 },
+    { "Minesweeper", "mines", "Clear the field without a boom", 336, 372, 1 },
+    { "Piano", "piano", "Play music on the PC speaker", 560, 220, 1 },
+    { "Photos", "photos", "View and set wallpapers", 600, 430, 1 },
+};
+typedef struct { int x, y, w, h, open, min, inst; } Win;
+static Win W[NAPP];
+static int Z[NAPP], NZ;
+static int top_app(void) { for (int i = NZ - 1; i >= 0; i--) if (!W[Z[i]].min) return Z[i]; return -1; }
+
+#include "apps2.c"
+
+/* ---------------------------------------------------------------- Terminal */
+#define TCOLS 74
+#define TROWS 20
+static char tbuf[TROWS][TCOLS];
+static uint8_t tatt[TROWS][TCOLS];
+static int tr, tc; static uint8_t tattr;
+static char tline[128]; static int tlen;
+static void term_clear(void) { for (int r = 0; r < TROWS; r++) for (int c = 0; c < TCOLS; c++) { tbuf[r][c] = ' '; tatt[r][c] = 0; } tr = tc = 0; }
+static void term_newline(void) {
+    tc = 0;
+    if (++tr >= TROWS) {
+        for (int r = 1; r < TROWS; r++) for (int c = 0; c < TCOLS; c++) { tbuf[r - 1][c] = tbuf[r][c]; tatt[r - 1][c] = tatt[r][c]; }
+        for (int c = 0; c < TCOLS; c++) { tbuf[TROWS - 1][c] = ' '; tatt[TROWS - 1][c] = 0; }
+        tr = TROWS - 1;
+    }
+}
+static void term_putc(char c) {
+    if (c == '\n') { term_newline(); return; }
+    if (c == '\b') { if (tc > 0) { tc--; tbuf[tr][tc] = ' '; } return; }
+    tbuf[tr][tc] = c; tatt[tr][tc] = tattr;
+    if (++tc >= TCOLS) term_newline();
+}
+static void term_prompt(void) { tattr = 1; puts("tenketsu"); tattr = 2; puts(" ~ "); tattr = 0; }
+static int term_started;
+static void term_open(void) {
+    if (term_started) return;
+    term_started = 1; term_clear();
+    tattr = 1; puts("Tenketsu OS 0.3 Aurora"); tattr = 2; puts("   type help\n\n"); tattr = 0;
+    term_prompt();
+}
+static void term_key(char c) {
+    if (c == '\n') { tline[tlen] = 0; term_newline(); run_cmd(tline); tlen = 0; term_prompt(); }
+    else if (c == '\b') { if (tlen) { tlen--; term_putc('\b'); } }
+    else if (c >= ' ' && c < 127 && tlen < 120) { tline[tlen++] = c; term_putc(c); }
+}
+static int mono_w(void) { return F_MONO.g['M' - 32][0]; }
+static void term_draw(int x, int y, int w, int h) {
+    rrect(x + 8, y + 6, w - 16, h - 14, 10, 0x070A12, 200);
+    static const uint32_t col[3] = { 0xDCE3EE, 0x22D3EE, 0x64748B };
+    int cw = mono_w(), lh = F_MONO.h;
+    for (int r = 0; r < TROWS; r++) {
+        char line[TCOLS + 1]; int any = 0;
+        for (int c = 0; c < TCOLS; c++) if (tbuf[r][c] != ' ') any = 1;
+        if (!any) continue;
+        for (int c = 0; c < TCOLS; c++) {
+            if (tbuf[r][c] == ' ') continue;
+            line[0] = tbuf[r][c]; line[1] = 0;
+            ftext(x + 18 + c * cw, y + 14 + r * lh, line, tatt[r][c] == 1 ? ACC : col[tatt[r][c] % 3], &F_MONO);
+        }
+    }
+    (void)h;
+    if ((ticks / 50) % 2 == 0) fill(x + 18 + tc * cw, y + 14 + tr * lh + lh - 3, cw, 2, ACC);
+}
+
+/* ---------------------------------------------------------------- Text Editor */
+static char eb[FMAX]; static int elen, ecur, edirty, emsg_t; static char efile[28] = "untitled.txt";
+static void edit_load(int fi) {
+    if (fi >= 0) { scpy(efile, FS[fi].name, 28); kmemcpy(eb, FS[fi].data, (uint32_t)FS[fi].len + 1); elen = FS[fi].len; }
+    else { scpy(efile, "untitled.txt", 28); elen = 0; eb[0] = 0; }
+    ecur = elen; edirty = 0;
+}
+static void edit_open(void) { }
+static void edit_save(void) { fs_write(fs_create(efile), eb, elen); edirty = 0; emsg_t = (int)ticks; }
+static void edit_key(char c) {
+    if (c == K_LEFT) { if (ecur) ecur--; return; }
+    if (c == K_RIGHT) { if (ecur < elen) ecur++; return; }
+    if (c == K_UP || c == K_DOWN) {
+        int ls = ecur; while (ls > 0 && eb[ls - 1] != '\n') ls--;
+        int col = ecur - ls;
+        if (c == K_UP) { if (!ls) return; int ps = ls - 1; while (ps > 0 && eb[ps - 1] != '\n') ps--; int pl = ls - 1 - ps; ecur = ps + (col < pl ? col : pl); }
+        else { int ne = ecur; while (ne < elen && eb[ne] != '\n') ne++; if (ne >= elen) return; int ns = ne + 1, nl = 0; while (ns + nl < elen && eb[ns + nl] != '\n') nl++; ecur = ns + (col < nl ? col : nl); }
+        return;
+    }
+    if (c == '\b') { if (!ecur) return; for (int i = ecur - 1; i < elen; i++) eb[i] = eb[i + 1]; elen--; ecur--; edirty = 1; return; }
+    if (c == 27) return;
+    if ((c >= ' ' && c < 127) || c == '\n' || c == '\t') {
+        if (c == '\t') c = ' ';
+        if (elen >= FMAX - 2) return;
+        for (int i = elen; i >= ecur; i--) eb[i + 1] = eb[i];
+        eb[ecur++] = c; elen++; edirty = 1;
+    }
+}
+static void edit_draw(int x, int y, int w, int h) {
+    rrect(x + 12, y + 8, w - 24, 38, 10, C_PANEL, 220);
+    blit(ICON_T[A_EDIT], x + 22, y + 16, 255);
+    char t[40]; scpy(t, efile, 28); if (edirty) scat(t, "  *");
+    ftext(x + 52, y + 17, t, C_TXT, &F_UIB);
+    if (emsg_t && ticks - (uint32_t)emsg_t < 200) ftext(x + 52 + ftw(t, &F_UIB) + 14, y + 17, "saved", 0x4ADE80, &F_UI);
+    button(x + w - 104, y + 13, 80, 28, "Save", 1);
+    button(x + w - 194, y + 13, 80, 28, "New", 0);
+    int ex = x + 12, ey = y + 54, ew = w - 24, eh = h - 64;
+    rrect(ex, ey, ew, eh, 10, 0xF8FAFC, 245);
+    int cw = mono_w(), lh = F_MONO.h, cols = (ew - 28) / cw, rows = (eh - 20) / lh;
+    int r = 0, c = 0, cx = -1, cy = -1;
+    char one[2] = { 0, 0 };
+    for (int i = 0; i <= elen && r < rows; i++) {
+        if (i == ecur) { cx = c; cy = r; }
+        if (i == elen) break;
+        char ch = eb[i];
+        if (ch == '\n') { r++; c = 0; continue; }
+        if (c >= cols) { r++; c = 0; if (r >= rows) break; }
+        one[0] = ch; ftext(ex + 14 + c * cw, ey + 10 + r * lh, one, 0x0F172A, &F_MONO); c++;
+    }
+    if (cx >= 0 && (ticks / 50) % 2 == 0) fill(ex + 14 + cx * cw, ey + 10 + cy * lh + 1, 2, lh - 2, ACC);
+}
+static void edit_mouse(int lx, int ly, int kind, int w) {
+    if (kind != 1) return;
+    if (inr(lx, ly, w - 104, 13, 80, 28)) edit_save();
+    else if (inr(lx, ly, w - 194, 13, 80, 28)) {
+        char n[28] = "note"; char b[8]; int k = 1; do { scpy(n, "note", 28); num_str((uint32_t)k, b); scat(n, b); scat(n, ".txt"); k++; } while (fs_find(n) >= 0 && k < 99);
+        scpy(efile, n, 28); elen = 0; eb[0] = 0; ecur = 0; edirty = 1;
+    }
+}
+
+/* ---------------------------------------------------------------- Files */
+static int fsel = -1; static uint32_t flast_t; static int flast_i = -1;
+static void open_app(int a);
+static void files_open(void) { fsel = -1; }
+static void files_draw(int x, int y, int w, int h) {
+    rrect(x + 12, y + 8, 150, h - 20, 12, C_PANEL, 200);
+    ftext(x + 28, y + 22, "Places", C_FAINT, &F_SM);
+    rrect(x + 20, y + 42, 134, 30, 8, ACC, 50); blit(ICON_T[A_FILES], x + 28, y + 46, 255); ftext(x + 58, y + 48, "Home", C_TXT, &F_UI);
+    ftext(x + 58, y + 84, "Desktop", C_DIM, &F_UI); ftext(x + 58, y + 114, "Documents", C_DIM, &F_UI);
+    char b[32]; num_str((uint32_t)fs_count(), b); scat(b, " files, in memory");
+    ftext(x + 24, y + h - 40, b, C_FAINT, &F_SM);
+    int lx = x + 174, lw = w - 186;
+    ftext(lx + 6, y + 14, "Home", C_TXT, &F_TITLE);
+    button(x + w - 252, y + 12, 76, 28, "New", 1); button(x + w - 170, y + 12, 76, 28, "Open", 0); button(x + w - 88, y + 12, 76, 28, "Delete", 2);
+    ftext(lx + 46, y + 56, "Name", C_FAINT, &F_SM); ftr(lx + lw - 12, y + 56, "Size", C_FAINT, &F_SM);
+    int row = 0;
+    for (int i = 0; i < NFILE; i++) if (FS[i].used) {
+        int ry = y + 76 + row * 34;
+        if (ry + 34 > y + h - 8) break;
+        if (i == fsel) rrect(lx, ry, lw, 32, 8, ACC, 70); else if (inr(mx, my, lx, ry, lw, 32)) rrect(lx, ry, lw, 32, 8, 0xFFFFFF, 18);
+        blit(ICON_T[A_EDIT], lx + 10, ry + 5, 255);
+        ftext(lx + 46, ry + 7, FS[i].name, C_TXT, &F_UI);
+        num_str((uint32_t)FS[i].len, b); scat(b, " B"); ftr(lx + lw - 12, ry + 7, b, C_DIM, &F_UI);
+        row++;
+    }
+}
+static void files_mouse(int lx, int ly, int kind, int w) {
+    if (kind != 1) return;
+    if (inr(lx, ly, w - 252, 12, 76, 28)) { edit_load(-1); open_app(A_EDIT); { char n[28]; char b[8]; int k = 1; do { scpy(n, "note", 28); num_str((uint32_t)k, b); scat(n, b); scat(n, ".txt"); k++; } while (fs_find(n) >= 0 && k < 99); scpy(efile, n, 28); edirty = 1; } return; }
+    if (inr(lx, ly, w - 170, 12, 76, 28)) { if (fsel >= 0) { edit_load(fsel); open_app(A_EDIT); } return; }
+    if (inr(lx, ly, w - 88, 12, 76, 28)) { if (fsel >= 0) { FS[fsel].used = 0; fsel = -1; } return; }
+    int row = 0;
+    for (int i = 0; i < NFILE; i++) if (FS[i].used) {
+        if (inr(lx, ly, 174, 76 + row * 34, w - 186, 32)) {
+            if (flast_i == i && ticks - flast_t < 45) { edit_load(i); open_app(A_EDIT); }
+            fsel = i; flast_i = i; flast_t = ticks; return;
+        }
+        row++;
+    }
+    fsel = -1;
+}
+
+/* ---------------------------------------------------------------- Calculator (fixed point, 4 decimals) */
+#define CS 10000LL
+static long long cacc, cval; static char cop; static int cfresh = 1, cerr, cdot;
+static char cexpr[40];
+static void calc_fmt(long long v, char *o) {
+    int neg = v < 0; unsigned long long u = (unsigned long long)(neg ? -v : v);
+    unsigned long long ip = u / CS; unsigned fr = (unsigned)(u % CS);
+    char b[24]; int i = 0; if (!ip) b[i++] = '0'; while (ip) { b[i++] = (char)('0' + ip % 10); ip /= 10; }
+    int j = 0; if (neg) o[j++] = '-'; while (i) o[j++] = b[--i];
+    if (fr) { o[j++] = '.'; char f[5]; for (int k = 3; k >= 0; k--) { f[k] = (char)('0' + fr % 10); fr /= 10; } int e = 3; while (e >= 0 && f[e] == '0') e--; for (int k = 0; k <= e; k++) o[j++] = f[k]; }
+    o[j] = 0;
+}
+static long long calc_do(long long a, long long b, char op) {
+    if (op == '+') return a + b; if (op == '-') return a - b;
+    if (op == '*') return a * b / CS;
+    if (op == '/') { if (!b) { cerr = 1; return 0; } return a * CS / b; }
+    return b;
+}
+static void calc_open(void) { cacc = cval = 0; cop = 0; cfresh = 1; cerr = 0; cdot = 0; cexpr[0] = 0; }
+static void calc_press(const char *k) {
+    char c = k[0];
+    if (cerr && c != 'C') return;
+    if (c >= '0' && c <= '9') {
+        if (cfresh) { cval = 0; cdot = 0; cfresh = 0; }
+        int d = c - '0';
+        if (!cdot) { if (cval < 100000000000LL) cval = cval * 10 + d * CS; }
+        else if (cdot < 5) { long long p = CS; for (int i = 0; i < cdot; i++) p /= 10; cval += (cval < 0 ? -d : d) * p; cdot++; }
+        return;
+    }
+    if (c == '.') { if (cfresh) { cval = 0; cfresh = 0; } if (!cdot) cdot = 1; return; }
+    if (c == 'C') { calc_open(); return; }
+    if (k[0] == '+' && k[1] == '/') { cval = -cval; return; }
+    if (c == '%') { cval /= 100; return; }
+    if (c == '=') {
+        if (cop) { char a[24], b[24]; calc_fmt(cacc, a); calc_fmt(cval, b); scpy(cexpr, a, 40); char o[4] = { ' ', cop, ' ', 0 }; scat(cexpr, o); scat(cexpr, b); scat(cexpr, " ="); cval = calc_do(cacc, cval, cop); cop = 0; }
+        cfresh = 1; return;
+    }
+    if (c == '+' || c == '-' || c == '*' || c == '/') {
+        if (cop && !cfresh) cval = calc_do(cacc, cval, cop);
+        cacc = cval; cop = c; cfresh = 1; { char a[24]; calc_fmt(cacc, a); scpy(cexpr, a, 40); char o[3] = { ' ', c, 0 }; scat(cexpr, o); }
+    }
+}
+static const char *const CKEYS[20] = { "C", "+/-", "%", "/", "7", "8", "9", "*", "4", "5", "6", "-", "1", "2", "3", "+", "0", ".", "<", "=" };
+static void calc_draw(int x, int y, int w, int h) {
+    rrect(x + 14, y + 10, w - 28, 104, 14, 0x070A12, 170);
+    ftr(x + w - 30, y + 24, cexpr, C_DIM, &F_UI);
+    char v[32]; if (cerr) scpy(v, "Error", 32); else calc_fmt(cval, v);
+    ftr(x + w - 30, y + 46, v, C_TXT, &F_CALC);
+    int bw = (w - 28 - 3 * 10) / 4, bh = (h - 132 - 4 * 10) / 5;
+    for (int i = 0; i < 20; i++) {
+        int bx = x + 14 + (i % 4) * (bw + 10), by = y + 124 + (i / 4) * (bh + 10);
+        int op = (i % 4 == 3), top = i < 3;
+        uint32_t c = op ? 0xF59E0B : top ? 0x475569 : 0x1E293B;
+        if (i == 19) c = ACC;
+        rrect(bx, by, bw, bh, 14, c, inr(mx, my, bx, by, bw, bh) ? 255 : 225);
+        const char *lab = CKEYS[i]; if (lab[0] == '*') lab = "x"; if (lab[0] == '<') lab = "DEL";
+        ftc(bx + bw / 2, by + (bh - F_TITLE.h) / 2, lab, (i == 19) ? 0x06121A : 0xFFFFFF, &F_TITLE);
+    }
+}
+static void calc_mouse(int lx, int ly, int kind, int w, int h) {
+    if (kind != 1) return;
+    int bw = (w - 28 - 3 * 10) / 4, bh = (h - 132 - 4 * 10) / 5;
+    for (int i = 0; i < 20; i++) {
+        int bx = 14 + (i % 4) * (bw + 10), by = 124 + (i / 4) * (bh + 10);
+        if (inr(lx, ly, bx, by, bw, bh)) {
+            if (CKEYS[i][0] == '<') { if (!cfresh) { cval = cval / 10 / CS * CS; } }
+            else calc_press(CKEYS[i]);
+            return;
+        }
+    }
+}
+static void calc_key(char c) {
+    char k[2] = { c, 0 };
+    if ((c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-' || c == '*' || c == '/' || c == '%') calc_press(k);
+    else if (c == '\n' || c == '=') calc_press("=");
+    else if (c == 'c' || c == 'C' || c == 27) calc_press("C");
+    else if (c == '\b') { if (!cfresh) cval = cval / 10 / CS * CS; }
+}
+
+/* ---------------------------------------------------------------- Paint */
+static uint32_t *canvas; static int CW, CH, pcol, psz = 1, plx = -1, ply = -1;
+static const uint32_t PAL[10] = { 0x111111, 0xFFFFFF, 0xEF4444, 0xF97316, 0xFACC15, 0x22C55E, 0x22D3EE, 0x3B82F6, 0xA855F7, 0xEC4899 };
+static const int BRUSH[3] = { 2, 5, 10 };
+static void paint_open(void) {
+    CW = AI[A_PAINT].cw - 24; CH = AI[A_PAINT].ch - 60;
+    if (!canvas) { canvas = kmalloc((uint32_t)(CW * CH * 4)); for (int i = 0; i < CW * CH; i++) canvas[i] = 0xFFFFFF; }
+}
+static void paint_dot(int x, int y) {
+    int r = BRUSH[psz];
+    for (int dy = -r; dy <= r; dy++) for (int dx = -r; dx <= r; dx++) if (dx * dx + dy * dy <= r * r) {
+        int px = x + dx, py = y + dy; if (px >= 0 && py >= 0 && px < CW && py < CH) canvas[py * CW + px] = PAL[pcol]; }
+}
+static void paint_mouse(int lx, int ly, int kind) {
+    if (kind == 3) { plx = -1; return; }
+    if (ly < 48) {
+        if (kind != 1) return;
+        for (int i = 0; i < 10; i++) if (inr(lx, ly, 14 + i * 32, 10, 28, 28)) pcol = i;
+        for (int i = 0; i < 3; i++) if (inr(lx, ly, 352 + i * 34, 10, 30, 28)) psz = i;
+        if (inr(lx, ly, CW + 12 - 74, 10, 74, 28)) for (int i = 0; i < CW * CH; i++) canvas[i] = 0xFFFFFF;
+        return;
+    }
+    int x = lx - 12, y = ly - 52;
+    if (kind == 1 || plx < 0) { paint_dot(x, y); plx = x; ply = y; return; }
+    int dx = x - plx, dy = y - ply, ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy, n = ax > ay ? ax : ay;
+    for (int i = 1; i <= n; i++) paint_dot(plx + dx * i / n, ply + dy * i / n);
+    plx = x; ply = y;
+}
+static void paint_draw(int x, int y, int w, int h) {
+    (void)w; (void)h;
+    for (int i = 0; i < 10; i++) { aadisc(x + 28 + i * 32, y + 24, 12, PAL[i], 255); if (i == pcol) { rstroke(x + 13 + i * 32, y + 9, 30, 30, 15, ACC, 255); } else if (i == 1) rstroke(x + 16 + i * 32, y + 12, 24, 24, 12, 0x000000, 60); }
+    for (int i = 0; i < 3; i++) { int bx = x + 352 + i * 34; rrect(bx, y + 10, 30, 28, 8, i == psz ? ACC : 0x334155, i == psz ? 120 : 200); aadisc(bx + 15, y + 24, BRUSH[i] / 2 + 2, 0xFFFFFF, 255); }
+    button(x + CW + 12 - 74, y + 10, 74, 28, "Clear", 0);
+    int cx = x + 12, cy = y + 52;
+    for (int j = 0; j < CH; j++) { int py = cy + j; if ((unsigned)py >= (unsigned)FH) continue; int n = CW; if (cx + n > FW) n = FW - cx; if (cx >= 0 && n > 0) cpy32(tgt + py * FW + cx, canvas + j * CW, (uint32_t)n); }
+    rstroke(cx - 1, cy - 1, CW + 2, CH + 2, 4, 0xFFFFFF, 40);
+}
+
+/* ---------------------------------------------------------------- Snake (+ AI autopilot) */
+#define GW 24
+#define GH 16
+#define CELL 18
+static int sx[GW * GH], sy[GW * GH], slen, sdir, sndir, fx, fy, alive, score, sbest, autop;
+static uint32_t rng = 12345, slast;
+static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
+static void snake_food(void) { for (;;) { fx = (int)(rnd() % GW); fy = (int)(rnd() % GH); int ok = 1; for (int i = 0; i < slen; i++) if (sx[i] == fx && sy[i] == fy) ok = 0; if (ok) return; } }
+static void snake_open(void) { rng ^= ticks * 2654435761u; slen = 4; sdir = sndir = 3; for (int i = 0; i < slen; i++) { sx[i] = 8 - i; sy[i] = GH / 2; } alive = 1; score = 0; snake_food(); }
+static int snake_free(int x, int y, int upto) { if (x < 0 || y < 0 || x >= GW || y >= GH) return 0; for (int i = 0; i < upto; i++) if (sx[i] == x && sy[i] == y) return 0; return 1; }
+static int snake_room(int x, int y) {
+    static uint8_t seen[GW * GH]; static int qx[GW * GH], qy[GW * GH];
+    static const int DX[4] = { 0, 0, -1, 1 }, DY[4] = { -1, 1, 0, 0 };
+    for (int i = 0; i < GW * GH; i++) seen[i] = 0;
+    for (int i = 0; i < slen - 1; i++) seen[sy[i] * GW + sx[i]] = 1;
+    int hd = 0, t = 0, n = 0; qx[t] = x; qy[t] = y; t++; seen[y * GW + x] = 1;
+    while (hd < t && n < 120) { int cx = qx[hd], cy = qy[hd]; hd++; n++;
+        for (int d = 0; d < 4; d++) { int nx = cx + DX[d], ny = cy + DY[d]; if (nx >= 0 && ny >= 0 && nx < GW && ny < GH && !seen[ny * GW + nx]) { seen[ny * GW + nx] = 1; qx[t] = nx; qy[t] = ny; t++; } } }
+    return n;
+}
+static void snake_ai(void) {
+    static const int DX[4] = { 0, 0, -1, 1 }, DY[4] = { -1, 1, 0, 0 };
+    int bd = -1, bs = -1000000;
+    for (int d = 0; d < 4; d++) {
+        if ((d == 0 && sdir == 1) || (d == 1 && sdir == 0) || (d == 2 && sdir == 3) || (d == 3 && sdir == 2)) continue;
+        int nx = sx[0] + DX[d], ny = sy[0] + DY[d];
+        if (!snake_free(nx, ny, slen - 1)) continue;
+        int room = snake_room(nx, ny), dist = (nx > fx ? nx - fx : fx - nx) + (ny > fy ? ny - fy : fy - ny);
+        int sc = (room >= slen + 2 ? 1000 : room * 5) - dist * 10;
+        if (sc > bs) { bs = sc; bd = d; }
+    }
+    if (bd >= 0) sndir = bd;
+}
+static void snake_key(char c) {
+    if (c == 'a' || c == 'A') { autop = !autop; return; }
+    if (!alive) { if (c == ' ' || c == '\n') snake_open(); return; }
+    if (c == K_UP && sdir != 1) sndir = 0; else if (c == K_DOWN && sdir != 0) sndir = 1;
+    else if (c == K_LEFT && sdir != 3) sndir = 2; else if (c == K_RIGHT && sdir != 2) sndir = 3;
+}
+static void snake_step(void) {
+    if (!alive) { if (autop) snake_open(); return; }
+    if (autop) snake_ai();
+    sdir = sndir;
+    int nx = sx[0] + (sdir == 3) - (sdir == 2), ny = sy[0] + (sdir == 1) - (sdir == 0);
+    if (!snake_free(nx, ny, slen - 1)) { alive = 0; if (score > sbest) sbest = score; return; }
+    int grow = nx == fx && ny == fy;
+    if (grow && slen < GW * GH) slen++;
+    for (int i = slen - 1; i > 0; i--) { sx[i] = sx[i - 1]; sy[i] = sy[i - 1]; }
+    sx[0] = nx; sy[0] = ny;
+    if (grow) { score += 10; snake_food(); }
+}
+static void snake_tick(void) { if (top_app() == A_SNAKE && ticks - slast >= 9) { slast = ticks; snake_step(); } }
+static void snake_draw(int x, int y, int w, int h) {
+    (void)h; char b[16];
+    rrect(x + 12, y + 8, 110, 30, 15, C_PANEL, 230); ftext(x + 26, y + 14, "Score", C_DIM, &F_UI); num_str((uint32_t)score, b); ftext(x + 76, y + 14, b, C_TXT, &F_UIB);
+    rrect(x + 130, y + 8, 100, 30, 15, C_PANEL, 230); ftext(x + 144, y + 14, "Best", C_DIM, &F_UI); num_str((uint32_t)sbest, b); ftext(x + 186, y + 14, b, C_TXT, &F_UIB);
+    if (autop) { rrect(x + w - 182, y + 8, 170, 30, 15, ACC, 220); ftc(x + w - 97, y + 14, "AI autopilot ON", 0x06121A, &F_UIB); }
+    else ftr(x + w - 16, y + 14, "arrows  -  A: AI plays", C_DIM, &F_SM);
+    int gx = x + 12, gy = y + 46;
+    rrect(gx - 2, gy - 2, GW * CELL + 4, GH * CELL + 4, 10, 0x0A0F1C, 235);
+    aadisc(gx + fx * CELL + CELL / 2, gy + fy * CELL + CELL / 2, 7, 0xF43F5E, 255);
+    aadisc(gx + fx * CELL + CELL / 2 - 2, gy + fy * CELL + CELL / 2 - 3, 2, 0xFFFFFF, 160);
+    for (int i = slen - 1; i >= 0; i--) {
+        uint32_t c = i ? blend(0x4ADE80, 0x15803D, (uint32_t)(i * 200 / slen)) : 0x86EFAC;
+        rrect(gx + sx[i] * CELL + 1, gy + sy[i] * CELL + 1, CELL - 2, CELL - 2, 5, c, 255);
+    }
+    if (!alive) { shade(gx, gy, GW * CELL, GH * CELL, 0x000000, 140); ftc(gx + GW * CELL / 2, gy + GH * CELL / 2 - 34, "Game over", 0xFFFFFF, &F_TITLE); ftc(gx + GW * CELL / 2, gy + GH * CELL / 2 + 6, "press space to play again", C_TXT, &F_UI); }
+    else if (top_app() != A_SNAKE) { shade(gx, gy, GW * CELL, GH * CELL, 0x000000, 110); ftc(gx + GW * CELL / 2, gy + GH * CELL / 2 - 10, "paused - click to play", C_TXT, &F_UI); }
+}
+
+/* ---------------------------------------------------------------- Task Manager */
+static uint32_t frames, fps, fps_t, fps_hist[60];
+static void close_app(int a);
+static void task_draw(int x, int y, int w, int h) {
+    (void)h; char b[48];
+    static const char *const LAB[4] = { "CPU", "Memory", "Uptime", "Graphics" };
+    for (int i = 0; i < 4; i++) {
+        int cx = x + 12 + (i % 2) * ((w - 34) / 2 + 10), cy = y + 8 + (i / 2) * 62, cw = (w - 34) / 2;
+        rrect(cx, cy, cw, 54, 12, C_PANEL, 230);
+        ftext(cx + 14, cy + 8, LAB[i], C_DIM, &F_SM);
+        if (i == 0) { scpy(b, cpu_name, 30); }
+        else if (i == 1) { num_str(mem_total_kb / 1024, b); scat(b, " MB  -  "); char t[12]; num_str((heap - heap_start) / 1024, t); scat(b, t); scat(b, " KB used"); }
+        else if (i == 2) { uint32_t s = ticks / 100; num_str(s / 60, b); scat(b, " min "); char t[12]; num_str(s % 60, t); scat(b, t); scat(b, " s"); }
+        else { num_str(fps, b); scat(b, " frames / s"); }
+        ftext(cx + 14, cy + 26, b, C_TXT, &F_UIB);
+    }
+    int gx = x + 12, gy = y + 136, gw = w - 24, gh = 70;
+    rrect(gx, gy, gw, gh, 12, C_PANEL, 230);
+    for (int i = 0; i < 60; i++) { int v = (int)fps_hist[i]; if (v > 60) v = 60; int bh = v * (gh - 16) / 60; int bx = gx + 10 + i * (gw - 20) / 60; rrect(bx, gy + gh - 8 - bh, (gw - 20) / 60 - 2, bh, 2, blend(0xA78BFA, ACC, (uint32_t)(i * 4)), 255); }
+    ftext(x + 16, y + 216, "Running apps", C_TXT, &F_UIB);
+    int row = 0;
+    for (int a = 0; a < NAPP; a++) if (W[a].open) {
+        int ry = y + 242 + row * 36; if (ry > y + h - 36) break;
+        rrect(x + 12, ry, w - 24, 32, 8, 0xFFFFFF, 12);
+        blit(ICON_T[a], x + 22, ry + 5, 255); ftext(x + 54, ry + 7, AI[a].name, C_TXT, &F_UI);
+        if (W[a].min) ftext(x + 200, ry + 7, "minimised", C_FAINT, &F_SM);
+        if (a != A_TASK) button(x + w - 104, ry + 3, 84, 26, "End task", 2);
+        row++;
+    }
+}
+static void task_mouse(int lx, int ly, int kind, int w) {
+    if (kind != 1) return;
+    int row = 0;
+    for (int a = 0; a < NAPP; a++) if (W[a].open) { int ry = 242 + row * 36; if (a != A_TASK && inr(lx, ly, w - 104, ry + 3, 84, 26)) { close_app(a); return; } row++; }
+}
+
+/* ---------------------------------------------------------------- Settings */
+static int dock_mag = 1;
+static void set_draw(int x, int y, int w, int h) {
+    (void)h;
+    ftext(x + 18, y + 10, "Accent colour", C_TXT, &F_UIB);
+    for (int i = 0; i < 6; i++) { int cx = x + 34 + i * 46, cy = y + 52; aadisc(cx, cy, 15, ACCENTS[i], 255); if (ACC == ACCENTS[i]) { rstroke(cx - 20, cy - 20, 40, 40, 20, 0xFFFFFF, 220); } }
+    ftext(x + 18, y + 86, "Wallpaper", C_TXT, &F_UIB);
+    for (int i = 0; i < NWALL; i++) {
+        int tx = x + 18 + i * 188, ty = y + 112;
+        blit(WALL_THUMB[i], tx, ty, 255);
+        rstroke(tx - 3, ty - 3, 174, 132, 8, i == wall_idx ? ACC : 0xFFFFFF, i == wall_idx ? 255 : 40);
+        ftext(tx, ty + 132, WALL_NAME[i], i == wall_idx ? C_TXT : C_DIM, &F_UI);
+    }
+    ftext(x + 18, y + 290, "Dock magnification", C_TXT, &F_UI);
+    int sx0 = x + w - 76, sy0 = y + 288;
+    rrect(sx0, sy0, 50, 26, 13, dock_mag ? ACC : 0x475569, 255); aadisc(dock_mag ? sx0 + 37 : sx0 + 13, sy0 + 13, 10, 0xFFFFFF, 255);
+    rrect(x + 12, y + 330, w - 24, 52, 12, C_PANEL, 220);
+    blit(&IMG_LOGO40, x + 22, y + 334, 255);
+    ftext(x + 72, y + 336, "Tenketsu OS 0.3 Aurora", C_TXT, &F_UIB);
+    char b[48]; num_str(mem_total_kb / 1024, b); scat(b, " MB memory  -  1024 x 768  -  from scratch");
+    ftext(x + 72, y + 356, b, C_DIM, &F_SM);
+}
+static void set_mouse(int lx, int ly, int kind, int w) {
+    if (kind != 1) return;
+    for (int i = 0; i < 6; i++) if (inr(lx, ly, 34 + i * 46 - 18, 52 - 18, 36, 36)) ACC = ACCENTS[i];
+    for (int i = 0; i < NWALL; i++) if (inr(lx, ly, 18 + i * 188, 112, 168, 150)) set_wallpaper(i);
+    if (inr(lx, ly, w - 76, 288, 50, 26)) dock_mag = !dock_mag;
+}
+
+/* ---------------------------------------------------------------- App Store */
+static int inst_app = -1; static uint32_t inst_t;
+static void store_draw(int x, int y, int w, int h) {
+    (void)h;
+    rrect(x + 12, y + 8, w - 24, 70, 14, 0x000000, 0);
+    shade(x + 12, y + 8, w - 24, 70, ACC, 40);
+    ftext(x + 28, y + 16, "App Store", C_TXT, &F_TITLE);
+    ftext(x + 28, y + 48, "Apps made for Tenketsu OS. Free, offline, instant.", C_DIM, &F_UI);
+    int k = 0;
+    for (int a = 0; a < NAPP; a++) if (AI[a].store) {
+        int cx = x + 12 + (k % 2) * ((w - 34) / 2 + 10), cy = y + 90 + (k / 2) * 150, cw = (w - 34) / 2;
+        rrect(cx, cy, cw, 140, 16, C_PANEL, 235); rstroke(cx, cy, cw, 140, 16, 0xFFFFFF, 25);
+        blit(ICON_L[a], cx + 14, cy + 14, 255);
+        ftext(cx + 98, cy + 18, AI[a].name, C_TXT, &F_UIB);
+        ftext(cx + 98, cy + 40, "Tenketsu Systems", C_FAINT, &F_SM);
+        ftext(cx + 14, cy + 96, AI[a].desc, C_DIM, &F_SM);
+        if (inst_app == a) {
+            uint32_t p = (ticks - inst_t) * 100 / 150; if (p > 100) p = 100;
+            rrect(cx + 98, cy + 62, cw - 112, 8, 4, 0x334155, 255); rrect(cx + 98, cy + 62, (int)((uint32_t)(cw - 112) * p / 100), 8, 4, ACC, 255);
+            ftext(cx + 98, cy + 74, "Installing...", C_DIM, &F_SM);
+        } else if (W[a].inst) { button(cx + 98, cy + 58, 74, 28, "Open", 1); button(cx + 180, cy + 58, 84, 28, "Remove", 0); }
+        else button(cx + 98, cy + 58, 74, 28, "Get", 1);
+        k++;
+    }
+}
+static void store_tick(void) { if (inst_app >= 0 && ticks - inst_t >= 150) { W[inst_app].inst = 1; inst_app = -1; } }
+static void store_mouse(int lx, int ly, int kind, int w) {
+    if (kind != 1 || inst_app >= 0) return;
+    int k = 0;
+    for (int a = 0; a < NAPP; a++) if (AI[a].store) {
+        int cx = 12 + (k % 2) * ((w - 34) / 2 + 10), cy = 90 + (k / 2) * 150;
+        if (W[a].inst) { if (inr(lx, ly, cx + 98, cy + 58, 74, 28)) { open_app(a); return; } if (inr(lx, ly, cx + 180, cy + 58, 84, 28)) { close_app(a); W[a].inst = 0; return; } }
+        else if (inr(lx, ly, cx + 98, cy + 58, 74, 28)) { inst_app = a; inst_t = ticks; return; }
+        k++;
+    }
+}
+
+/* ---------------------------------------------------------------- About */
+static void about_draw(int x, int y, int w, int h) {
+    (void)h;
+    blit(&IMG_LOGO120, x + w / 2 - 66, y + 8, 255);
+    ftc(x + w / 2, y + 148, "Tenketsu OS", C_TXT, &F_TITLE);
+    ftc(x + w / 2, y + 182, "Version 0.3  -  Aurora", ACC, &F_UI);
+    ftc(x + w / 2, y + 216, "Kernel, drivers, graphics, window manager,", C_TXT, &F_UI);
+    ftc(x + w / 2, y + 236, "file system and apps - written from scratch.", C_TXT, &F_UI);
+    ftc(x + w / 2, y + 256, "No Linux. No Windows. No libc.", C_DIM, &F_UI);
+    ftc(x + w / 2, y + 296, "Built by Tenketsu Systems", C_DIM, &F_SM);
+    ftc(x + w / 2, y + 316, FONT_CREDIT, C_FAINT, &F_SM);
+}
+
+/* ================================================================== app dispatch */
+static void app_open_cb(int a) {
+    switch (a) {
+    case A_TERM: term_open(); break; case A_EDIT: edit_open(); break; case A_FILES: files_open(); break;
+    case A_CALC: calc_open(); break; case A_PAINT: paint_open(); break; case A_SNAKE: snake_open(); break;
+    case A_CLOCK: clock_open(); break; case A_CAL: cal_open(); break; case A_MINES: mines_open(); break;
+    case A_PIANO: piano_open(); break; case A_PHOTOS: photos_open(); break; default: break;
+    }
+}
+static void app_draw(int a, int x, int y, int w, int h) {
+    switch (a) {
+    case A_TERM: term_draw(x, y, w, h); break; case A_EDIT: edit_draw(x, y, w, h); break; case A_FILES: files_draw(x, y, w, h); break;
+    case A_CALC: calc_draw(x, y, w, h); break; case A_PAINT: paint_draw(x, y, w, h); break; case A_SNAKE: snake_draw(x, y, w, h); break;
+    case A_TASK: task_draw(x, y, w, h); break; case A_SET: set_draw(x, y, w, h); break; case A_STORE: store_draw(x, y, w, h); break;
+    case A_ABOUT: about_draw(x, y, w, h); break;
+    case A_CLOCK: clock_draw(x, y, w, h); break; case A_CAL: cal_draw(x, y, w, h); break; case A_MINES: mines_draw(x, y, w, h); break;
+    case A_PIANO: piano_draw(x, y, w, h); break; case A_PHOTOS: photos_draw(x, y, w, h); break; default: break;
+    }
+}
+static void app_mouse(int a, int lx, int ly, int kind, int w, int h) {
+    switch (a) {
+    case A_EDIT: edit_mouse(lx, ly, kind, w); break; case A_FILES: files_mouse(lx, ly, kind, w); break;
+    case A_CALC: calc_mouse(lx, ly, kind, w, h); break; case A_PAINT: paint_mouse(lx, ly, kind); break;
+    case A_TASK: task_mouse(lx, ly, kind, w); break; case A_SET: set_mouse(lx, ly, kind, w); break; case A_STORE: store_mouse(lx, ly, kind, w); break;
+    case A_CLOCK: clock_mouse(lx, ly, kind); break; case A_CAL: cal_mouse(lx, ly, kind); break; case A_MINES: mines_mouse(lx, ly, kind); break;
+    case A_PIANO: piano_mouse(lx, ly, kind); break; case A_PHOTOS: photos_mouse(lx, ly, kind); break; default: break;
+    }
+}
+static void app_key(int a, char c) {
+    switch (a) {
+    case A_TERM: term_key(c); break; case A_EDIT: edit_key(c); break; case A_CALC: calc_key(c); break; case A_SNAKE: snake_key(c); break;
+    case A_CLOCK: clock_key(c); break; case A_CAL: cal_key(c); break; case A_MINES: mines_key(c); break;
+    case A_PIANO: piano_key(c); break; case A_PHOTOS: photos_key(c); break; default: break;
+    }
+}
+static void app_tick(int a) {
+    switch (a) {
+    case A_SNAKE: snake_tick(); break; case A_STORE: store_tick(); break;
+    case A_CLOCK: clock_tick(); break; case A_CAL: cal_tick(); break; case A_MINES: mines_tick(); break;
+    case A_PIANO: piano_tick(); break; case A_PHOTOS: photos_tick(); break; default: break;
+    }
+}
+
+/* ================================================================== window manager */
+static void raise_app(int a) { int k = -1; for (int i = 0; i < NZ; i++) if (Z[i] == a) k = i; if (k < 0) return; for (int i = k; i < NZ - 1; i++) Z[i] = Z[i + 1]; Z[NZ - 1] = a; W[a].min = 0; }
+static void win_geometry(int a) {
+    int cw = AI[a].cw, ch = AI[a].ch;
+    if (a == A_TERM) { cw = TCOLS * mono_w() + 40; ch = TROWS * F_MONO.h + 34; }
+    W[a].w = cw + 2; W[a].h = ch + TITLEH + 2;
+    W[a].x = (FW - W[a].w) / 2 + ((a * 37) % 160) - 80; W[a].y = TOPH + 14 + ((a * 23) % 70);
+    if (W[a].x < 8) W[a].x = 8; if (W[a].y + W[a].h > FH - 96) W[a].y = TOPH + 8;
+}
+static void open_app(int a) {
+    if (a < 0 || a >= NAPP) return;
+    if (AI[a].store && !W[a].inst) { a = A_STORE; }
+    if (W[a].open) { raise_app(a); return; }
+    if (!W[a].w) win_geometry(a);
+    W[a].open = 1; W[a].min = 0; Z[NZ++] = a; app_open_cb(a);
+}
+static void close_app(int a) {
+    if (!W[a].open) return;
+    W[a].open = 0; W[a].min = 0; int k = 0; for (int i = 0; i < NZ; i++) if (Z[i] != a) Z[k++] = Z[i]; NZ = k;
+    if (a == A_PIANO) beep_off();
+}
+static void draw_window(int a) {
+    Win *w = &W[a]; int x = w->x, y = w->y, ww = w->w, hh = w->h, f = top_app() == a;
+    shadow(x, y, ww, hh, 14);
+    glass(x, y, ww, hh, 14, 0x0B1020, 200, 255);
+    shade(x + 1, y + TITLEH, ww - 2, 1, 0xFFFFFF, 22);
+    rstroke(x, y, ww, hh, 14, 0xFFFFFF, f ? 70 : 34);
+    static const uint32_t LIGHT[3] = { 0xFF5F57, 0xFEBC2E, 0x28C840 };
+    for (int i = 0; i < 3; i++) {
+        int cx = x + 22 + i * 22, cy = y + 20;
+        aadisc(cx, cy, 7, f || inr(mx, my, x + 10, y + 8, 70, 24) ? LIGHT[i] : 0x4B5563, 255);
+        if (inr(mx, my, x + 10, y + 8, 70, 24)) { if (i == 0) { tline(cx - 3, cy - 3, cx + 3, cy + 3, 2, 0x5A0F0B); tline(cx - 3, cy + 3, cx + 3, cy - 3, 2, 0x5A0F0B); } else if (i == 1) fill(cx - 3, cy, 7, 2, 0x6B4A07); else { fill(cx - 3, cy, 7, 2, 0x0B4A14); fill(cx, cy - 3, 2, 7, 0x0B4A14); } }
+    }
+    blit(ICON_T[a], x + ww / 2 - ftw(AI[a].name, &F_UIB) / 2 - 30, y + 9, f ? 255 : 150);
+    ftc(x + ww / 2, y + (TITLEH - F_UIB.h) / 2, AI[a].name, f ? C_TXT : C_DIM, &F_UIB);
+    app_draw(a, x + 1, y + TITLEH + 1, ww - 2, hh - TITLEH - 2);
+}
+
+/* ================================================================== shell UI: top bar, dock, launcher, lock screen, toast */
+static const char *const WDAY[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+static const char *const MONTH[12] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+static int weekday(int y, int m, int d) { static const int t[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 }; if (m < 3) y -= 1; return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7; }
+static int ch_, cm_, cs_, cd_, cmo_, cy_;
+static void clock_str(char *b) { two(b, ch_); b[2] = ':'; two(b + 3, cm_); }
+static void date_str(char *b, int full) {
+    b[0] = 0; const char *wd = WDAY[weekday(cy_, cmo_, cd_)];
+    if (full) { scat(b, wd); scat(b, ", "); } else { char s[4] = { wd[0], wd[1], wd[2], 0 }; scat(b, s); scat(b, " "); }
+    char n[8]; num_str((uint32_t)cd_, n); scat(b, n); scat(b, " ");
+    if (full) scat(b, MONTH[(cmo_ - 1) % 12]); else { char s[4] = { MONTH[(cmo_ - 1) % 12][0], MONTH[(cmo_ - 1) % 12][1], MONTH[(cmo_ - 1) % 12][2], 0 }; scat(b, s); }
+}
+
+static int launcher, lsel; static char lq[24]; static int lqn;
+static int locked = 1, unlocking; static uint32_t unlock_t, toast_t;
+
+static void draw_topbar(void) {
+    glass(0, 0, FW, TOPH, 0, 0x05070F, 150, 255);
+    shade(0, TOPH - 1, FW, 1, 0xFFFFFF, 26);
+    int hov = inr(mx, my, 0, 0, 132, TOPH);
+    if (hov || launcher) rrect(4, 3, 124, TOPH - 6, 8, 0xFFFFFF, 30);
+    blit(&IMG_LOGO18, 12, 5, 255);
+    ftext(38, (TOPH - F_UIB.h) / 2, "Tenketsu", C_TXT, &F_UIB);
+    int a = top_app();
+    if (a >= 0) ftext(146, (TOPH - F_UI.h) / 2, AI[a].name, C_DIM, &F_UI);
+    char t[8], d[32]; clock_str(t); date_str(d, 0);
+    ftr(FW - 14, (TOPH - F_UIB.h) / 2, t, C_TXT, &F_UIB);
+    ftr(FW - 26 - ftw(t, &F_UIB), (TOPH - F_UI.h) / 2, d, C_DIM, &F_UI);
+    /* status icons: battery-less desktop, so show a little "wifi-less" chip and the Tenketsu mark */
+    int sx0 = FW - 52 - ftw(t, &F_UIB) - ftw(d, &F_UI);
+    rrect(sx0 - 34, 8, 26, 14, 4, 0xFFFFFF, 0); rstroke(sx0 - 34, 8, 24, 14, 4, C_DIM, 200); fill(sx0 - 31, 11, 14, 8, C_TXT); fill(sx0 - 10, 12, 2, 6, C_DIM);
+}
+
+#define DOCK_PINNED 7
+static const int PINNED[DOCK_PINNED] = { A_FILES, A_TERM, A_EDIT, A_CALC, A_PAINT, A_STORE, A_SET };
+static int dock_items(int *out) {
+    int n = 0;
+    for (int i = 0; i < DOCK_PINNED; i++) out[n++] = PINNED[i];
+    for (int a = 0; a < NAPP; a++) if (W[a].open) { int p = 0; for (int i = 0; i < DOCK_PINNED; i++) if (PINNED[i] == a) p = 1; if (!p) out[n++] = a; }
+    return n;
+}
+#define DS 50
+#define DG 14
+static void dock_geom(int n, int *dx, int *dy, int *dw, int *dh) { *dw = n * DS + (n - 1) * DG + 32 + (n > DOCK_PINNED ? 12 : 0); *dh = DS + 22; *dx = (FW - *dw) / 2; *dy = FH - *dh - 10; }
+static int dock_x(int i, int dx) { return dx + 16 + i * (DS + DG) + (i >= DOCK_PINNED ? 12 : 0); }
+static void draw_dock(void) {
+    int it[NAPP + DOCK_PINNED], n = dock_items(it), dx, dy, dw, dh; dock_geom(n, &dx, &dy, &dw, &dh);
+    shadow(dx, dy, dw, dh, 22);
+    glass(dx, dy, dw, dh, 22, 0x0A0E1A, 140, 255);
+    rstroke(dx, dy, dw, dh, 22, 0xFFFFFF, 45);
+    if (n > DOCK_PINNED) shade(dock_x(DOCK_PINNED, dx) - 13, dy + 14, 1, dh - 28, 0xFFFFFF, 60);
+    int hv = -1;
+    if (inr(mx, my, dx, dy - 20, dw, dh + 20)) for (int i = 0; i < n; i++) if (inr(mx, my, dock_x(i, dx) - DG / 2, dy - 20, DS + DG, dh + 20)) hv = i;
+    for (int i = 0; i < n; i++) {
+        int a = it[i], ix = dock_x(i, dx), iy = dy + 11;
+        if (i == hv && dock_mag) blit(ICON_L[a], ix + DS / 2 - 36, iy + DS - 72 - 8, 255);
+        else blit(ICON_S[a], ix, iy, 255);
+        if (W[a].open) aadisc(ix + DS / 2, dy + dh - 5, 2, 0xFFFFFF, 220);
+    }
+    if (hv >= 0) {
+        const char *nm = AI[it[hv]].name; int tw = ftw(nm, &F_UI) + 24, tx = dock_x(hv, dx) + DS / 2 - tw / 2, ty = dy - (dock_mag ? 66 : 40);
+        rrect(tx, ty, tw, 26, 13, 0x0B0F1A, 230); rstroke(tx, ty, tw, 26, 13, 0xFFFFFF, 40);
+        ftc(tx + tw / 2, ty + (26 - F_UI.h) / 2, nm, C_TXT, &F_UI);
+    }
+}
+static int dock_hit(int x, int y) {
+    int it[NAPP + DOCK_PINNED], n = dock_items(it), dx, dy, dw, dh; dock_geom(n, &dx, &dy, &dw, &dh);
+    if (!inr(x, y, dx, dy, dw, dh)) return -2;
+    for (int i = 0; i < n; i++) if (inr(x, y, dock_x(i, dx) - DG / 2, dy, DS + DG, dh)) return it[i];
+    return -1;
+}
+
+static void draw_widget(void) {
+    char t[8], d[40]; clock_str(t); date_str(d, 1);
+    ftext(54, 58, t, 0x000000, &F_BIG); /* soft shadow */
+    shade(0, 0, 0, 0, 0, 0);
+    ftext(52, 54, t, 0xFFFFFF, &F_BIG);
+    ftext(58, 54 + F_BIG.h - 6, d, 0xE2E8F0, &F_MID);
+}
+
+/* launcher (search) */
+static int lmatch(int a) {
+    if (AI[a].store && !W[a].inst) return 0;
+    if (!lqn) return 1;
+    const char *n = AI[a].name;
+    for (int i = 0; n[i]; i++) { int k = 0; while (k < lqn && n[i + k]) { char x = n[i + k], y = lq[k]; if (x >= 'A' && x <= 'Z') x = (char)(x + 32); if (y >= 'A' && y <= 'Z') y = (char)(y + 32); if (x != y) break; k++; } if (k == lqn) return 1; }
+    return 0;
+}
+#define LCOLS 6
+static void launcher_geom(int k, int *x, int *y) { int gw = LCOLS * 120; *x = (FW - gw) / 2 + (k % LCOLS) * 120 + 24; *y = 200 + (k / LCOLS) * 118; }
+static void draw_launcher(void) {
+    glass(0, 0, FW, FH, 0, 0x05070F, 120, 255);
+    shade(0, 0, FW, FH, 0x000000, 60);
+    int sw = 520, sxx = (FW - sw) / 2;
+    rrect(sxx, 110, sw, 50, 25, 0xFFFFFF, 30); rstroke(sxx, 110, sw, 50, 25, 0xFFFFFF, 70);
+    aadisc(sxx + 30, 133, 8, 0xFFFFFF, 0); rstroke(sxx + 21, 124, 16, 16, 8, C_TXT, 230); tline(sxx + 35, 138, sxx + 41, 144, 2, C_TXT);
+    if (lqn) { lq[lqn] = 0; ftext(sxx + 54, 110 + (50 - F_MID.h) / 2, lq, C_TXT, &F_MID); if ((ticks / 50) % 2 == 0) fill(sxx + 56 + ftw(lq, &F_MID), 122, 2, 26, ACC); }
+    else ftext(sxx + 54, 110 + (50 - F_MID.h) / 2, "Search apps", C_DIM, &F_MID);
+    int k = 0;
+    for (int a = 0; a < NAPP; a++) if (lmatch(a)) {
+        int x, y; launcher_geom(k, &x, &y);
+        if (k == lsel || inr(mx, my, x - 14, y - 10, 100, 110)) rrect(x - 14, y - 10, 100, 112, 18, 0xFFFFFF, k == lsel ? 40 : 22);
+        blit(ICON_L[a], x, y, 255);
+        ftc(x + 36, y + 80, AI[a].name, C_TXT, &F_UI);
+        k++;
+    }
+    if (!k) ftc(FW / 2, 240, "No apps found", C_DIM, &F_MID);
+    ftc(FW / 2, FH - 40, "Type to search  -  Enter to open  -  Esc to close", C_FAINT, &F_SM);
+}
+static int launcher_nth(int n) { int k = 0; for (int a = 0; a < NAPP; a++) if (lmatch(a)) { if (k == n) return a; k++; } return -1; }
+static void launcher_key(char c) {
+    if (c == 27) { launcher = 0; return; }
+    if (c == '\n') { int a = launcher_nth(lsel); if (a >= 0) { open_app(a); launcher = 0; } return; }
+    if (c == '\b') { if (lqn) lqn--; lsel = 0; return; }
+    if (c == K_RIGHT) { if (launcher_nth(lsel + 1) >= 0) lsel++; return; }
+    if (c == K_LEFT) { if (lsel) lsel--; return; }
+    if (c == K_DOWN) { if (launcher_nth(lsel + LCOLS) >= 0) lsel += LCOLS; return; }
+    if (c == K_UP) { if (lsel >= LCOLS) lsel -= LCOLS; return; }
+    if (c >= ' ' && c < 127 && lqn < 20) { lq[lqn++] = c; lsel = 0; }
+}
+static void launcher_click(int x, int y) {
+    int k = 0;
+    for (int a = 0; a < NAPP; a++) if (lmatch(a)) { int ax, ay; launcher_geom(k, &ax, &ay); if (inr(x, y, ax - 14, ay - 10, 100, 112)) { open_app(a); launcher = 0; return; } k++; }
+    if (!inr(x, y, (FW - 520) / 2, 110, 520, 50)) launcher = 0;
+}
+
+static void draw_lock(int off) {
+    for (int y = 0; y < FH - off; y++) cpy32(bb + y * FW, blurp + (y + off) * FW, (uint32_t)FW);
+    if (off) shade(0, FH - off, FW, off, 0, 0);
+    shade(0, 0, FW, FH - off, 0x000000, 70);
+    int dy = -off;
+    char t[8], d[40]; clock_str(t); date_str(d, 1);
+    ftc(FW / 2, dy + 92, t, 0xFFFFFF, &F_BIG);
+    ftc(FW / 2, dy + 92 + F_BIG.h, d, 0xE2E8F0, &F_MID);
+    aadisc(FW / 2, dy + 430, 62, 0xFFFFFF, 40); rstroke(FW / 2 - 62, dy + 368, 124, 124, 62, 0xFFFFFF, 90);
+    blit(&IMG_LOGO120, FW / 2 - 66, dy + 364, 255);
+    ftc(FW / 2, dy + 508, "Tenketsu", 0xFFFFFF, &F_TITLE);
+    int pw = 300, px = (FW - pw) / 2, py = dy + 556;
+    glass(px, py, pw, 40, 20, 0xFFFFFF, 40, 255); rstroke(px, py, pw, 40, 20, 0xFFFFFF, 80);
+    ftc(FW / 2, py + (40 - F_UI.h) / 2, "Click or press any key to unlock", C_TXT, &F_UI);
+    ftc(FW / 2, dy + FH - 36, "Tenketsu OS - written from scratch", 0xCBD5E1, &F_SM);
+}
+static void draw_toast(void) {
+    if (!toast_t) return;
+    uint32_t t = ticks - toast_t; if (t > 700) return;
+    int slide = t < 30 ? (int)(30 - t) * 12 : t > 660 ? (int)(t - 660) * 9 : 0;
+    int w = 330, h = 78, x = FW - w - 14 + slide, y = TOPH + 12;
+    shadow(x, y, w, h, 16);
+    glass(x, y, w, h, 16, 0x0B1020, 150, 255); rstroke(x, y, w, h, 16, 0xFFFFFF, 60);
+    blit(&IMG_LOGO40, x + 14, y + 17, 255);
+    ftext(x + 66, y + 16, "Welcome to Tenketsu OS", C_TXT, &F_UIB);
+    ftext(x + 66, y + 38, "Everything on screen is written from scratch.", C_DIM, &F_SM);
+}
+
+/* ================================================================== input */
+static int drag_app = -1, drag_dx, drag_dy, cap_app = -1, prev_l, prev_r;
+static void unlock(void) { if (!unlocking && locked) { unlocking = 1; unlock_t = ticks; } }
+static void on_press(int x, int y) {
+    if (locked) { unlock(); return; }
+    if (launcher) { launcher_click(x, y); return; }
+    if (y < TOPH) { if (x < 132) { launcher = 1; lqn = 0; lsel = 0; } return; }
+    for (int i = NZ - 1; i >= 0; i--) {
+        int a = Z[i]; Win *w = &W[a];
+        if (w->min || !inr(x, y, w->x, w->y, w->w, w->h)) continue;
+        raise_app(a);
+        if (y < w->y + TITLEH) {
+            for (int k = 0; k < 3; k++) if (inr(x, y, w->x + 22 + k * 22 - 9, w->y + 11, 18, 18)) {
+                if (k == 0) close_app(a); else if (k == 1) w->min = 1;
+                else { w->x = (FW - w->w) / 2; w->y = TOPH + (FH - TOPH - 96 - w->h) / 2; if (w->y < TOPH + 4) w->y = TOPH + 4; }
+                return;
+            }
+            drag_app = a; drag_dx = x - w->x; drag_dy = y - w->y; return;
+        }
+        cap_app = a; app_mouse(a, x - w->x - 1, y - w->y - TITLEH - 1, 1, w->w - 2, w->h - TITLEH - 2);
+        return;
+    }
+    int d = dock_hit(x, y);
+    if (d >= 0) { if (W[d].open && top_app() == d) W[d].min = 1; else open_app(d); return; }
+}
+static void on_right(int x, int y) {
+    if (locked || launcher) return;
+    for (int i = NZ - 1; i >= 0; i--) {
+        int a = Z[i]; Win *w = &W[a];
+        if (w->min || !inr(x, y, w->x, w->y, w->w, w->h)) continue;
+        raise_app(a);
+        if (y >= w->y + TITLEH) app_mouse(a, x - w->x - 1, y - w->y - TITLEH - 1, 4, w->w - 2, w->h - TITLEH - 2);
+        return;
+    }
+}
+static void on_drag(int x, int y) {
+    if (drag_app >= 0) {
+        int nx = x - drag_dx, ny = y - drag_dy;
+        if (ny < TOPH) ny = TOPH; if (ny > FH - 60) ny = FH - 60;
+        if (nx < -W[drag_app].w + 80) nx = -W[drag_app].w + 80; if (nx > FW - 80) nx = FW - 80;
+        W[drag_app].x = nx; W[drag_app].y = ny;
+    } else if (cap_app >= 0 && W[cap_app].open) { Win *w = &W[cap_app]; app_mouse(cap_app, x - w->x - 1, y - w->y - TITLEH - 1, 2, w->w - 2, w->h - TITLEH - 2); }
+}
+static void on_release(int x, int y) {
+    if (cap_app >= 0 && W[cap_app].open) { Win *w = &W[cap_app]; app_mouse(cap_app, x - w->x - 1, y - w->y - TITLEH - 1, 3, w->w - 2, w->h - TITLEH - 2); }
+    drag_app = -1; cap_app = -1;
+}
+
+/* ================================================================== terminal extras: files + open */
+static int term_extra(char *line) {
+    if (kstreq(line, "ls")) { for (int i = 0; i < NFILE; i++) if (FS[i].used) { puts("  "); puts(FS[i].name); puts("   "); putu((uint32_t)FS[i].len); puts(" B\n"); } return 1; }
+    if (kstarts(line, "cat ")) { int i = fs_find(line + 4); if (i < 0) { puts("  no such file\n"); return 1; } puts(FS[i].data); if (FS[i].len && FS[i].data[FS[i].len - 1] != '\n') putc('\n'); return 1; }
+    if (kstarts(line, "rm ")) { int i = fs_find(line + 3); if (i < 0) puts("  no such file\n"); else { FS[i].used = 0; puts("  removed\n"); } return 1; }
+    if (kstarts(line, "touch ")) { fs_create(line + 6); return 1; }
+    if (kstarts(line, "write ")) {          /* write name text... */
+        char *p = line + 6, n[28]; int k = 0; while (*p && *p != ' ' && k < 27) n[k++] = *p++; n[k] = 0; while (*p == ' ') p++;
+        int i = fs_create(n); if (i >= 0) { int L = FS[i].len, m = (int)kstrlen(p); if (L + m + 1 < FMAX) { kmemcpy(FS[i].data + L, p, (uint32_t)m); FS[i].data[L + m] = '\n'; FS[i].len = L + m + 1; FS[i].data[FS[i].len] = 0; } }
+        return 1;
+    }
+    if (kstreq(line, "apps")) { for (int a = 0; a < NAPP; a++) { puts("  "); puts(AI[a].cmd); if (AI[a].store && !W[a].inst) puts("  (App Store)"); putc('\n'); } return 1; }
+    if (kstarts(line, "open ")) {
+        for (int a = 0; a < NAPP; a++) if (kstreq(line + 5, AI[a].cmd) || kstreq(line + 5, AI[a].name)) { want_open = a; puts("  opening "); puts(AI[a].name); putc('\n'); return 1; }
+        puts("  no app called "); puts(line + 5); puts("  (type apps)\n"); return 1;
+    }
+    return 0;
+}
+
+/* ================================================================== crash screen + boot */
+static void panic_screen(const char *msg, uint32_t err) {
+    if (gfx_on && fb) {
+        bb = fb; tgt = fb; FW = FPITCH;
+        for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) fb[y * FPITCH + x] = 0x1E0B14;
+        ftext(80, 120, "Tenketsu OS stopped to protect your computer.", 0xFFFFFF, &F_TITLE);
+        ftext(80, 170, msg, 0xFCA5A5, &F_MID);
+        char b[16]; num_str(err, b); ftext(80, 220, "error code", C_DIM, &F_UI); ftext(170, 220, b, 0xFFFFFF, &F_UIB);
+        return;
+    }
+    set_color(WHITE, RED); puts("\n Tenketsu OS stopped: "); puts(msg); puts(" (error "); puthex(err); puts(") \n");
+}
+static void splash(void) {
+    static const char *const STEPS[] = { "memory segments", "interrupts", "timer", "keyboard", "mouse", "graphics", "file system", "desktop" };
+    for (int i = 0; i <= 8; i++) {
+        set32(bb, 0x05070D, (uint32_t)(FW * FH));
+        unsigned a = (unsigned)(i * 255 / 8); if (a < 60) a = 60;
+        blit(&IMG_LOGO120, FW / 2 - 66, FH / 2 - 150, a);
+        ftc(FW / 2, FH / 2 + 4, "Tenketsu", 0xFFFFFF, &F_TITLE);
+        rrect(FW / 2 - 110, FH / 2 + 60, 220, 6, 3, 0x1E293B, 255);
+        rrect(FW / 2 - 110, FH / 2 + 60, 220 * i / 8 < 6 ? 6 : 220 * i / 8, 6, 3, ACC, 255);
+        ftc(FW / 2, FH / 2 + 80, i < 8 ? STEPS[i] : "ready", C_FAINT, &F_SM);
+        flip(); sleep_ms(220);
+    }
+}
+
+static void desktop(void) {
+    gfx_on = 1;
+    MW = FW; MH = FH;
+    mouse_init();
+    cpu_detect();
+    WALLS[0] = (const uint32_t *)_binary_wall0_raw_start; BLURS[0] = (const uint32_t *)_binary_wall0b_raw_start;
+    WALLS[1] = (const uint32_t *)_binary_wall1_raw_start; BLURS[1] = (const uint32_t *)_binary_wall1b_raw_start;
+    set_wallpaper(0);
+    bb = kmalloc((uint32_t)(FW * FH * 4)); tgt = bb;
+    for (int a = 0; a < NAPP; a++) W[a].inst = !AI[a].store;
+    fs_init();
+    outc = term_putc; clearfn = term_clear; out_width = TCOLS; extra_cmd = term_extra;
+    splash();
+    uint32_t last = 0;
+    for (;;) {
+        rtc_read(&ch_, &cm_, &cs_, &cd_, &cmo_, &cy_);
+        while (haskey()) {
+            char c = kbuf[ktail++];
+            if (locked) { unlock(); continue; }
+            if (launcher) { launcher_key(c); continue; }
+            int a = top_app();
+            if (a >= 0) app_key(a, c);
+        }
+        int l = mbtn & 1, r = (mbtn >> 1) & 1, x = mx, y = my;
+        if (l && !prev_l) on_press(x, y); else if (l && prev_l) on_drag(x, y); else if (!l && prev_l) on_release(x, y);
+        if (r && !prev_r) on_right(x, y);
+        prev_l = l; prev_r = r;
+        if (want_open >= 0) { open_app(want_open); want_open = -1; }
+        for (int a = 0; a < NAPP; a++) if (W[a].open) app_tick(a);
+        if (unlocking && ticks - unlock_t >= 30) { unlocking = 0; locked = 0; toast_t = ticks; }
+        if (ticks - fps_t >= 100) { fps = frames; frames = 0; fps_t = ticks; for (int i = 0; i < 59; i++) fps_hist[i] = fps_hist[i + 1]; fps_hist[59] = fps; }
+        if (mmoved || ticks - last >= 3) {
+            mmoved = 0; last = ticks;
+            if (locked && !unlocking) draw_lock(0);
+            else {
+                cpy32(bb, wallp, (uint32_t)(FW * FH));
+                draw_widget();
+                for (int i = 0; i < NZ; i++) if (!W[Z[i]].min) draw_window(Z[i]);
+                draw_dock();
+                draw_topbar();
+                draw_toast();
+                if (launcher) draw_launcher();
+                if (unlocking) { uint32_t t = ticks - unlock_t; int off = (int)(t * t * FH / 900); if (off < FH) draw_lock(off); }
+            }
+            blit(&IMG_CURSOR, mx - 1, my - 1, 255);
+            flip(); frames++;
+        }
+        __asm__ volatile("hlt");
+    }
+}
+
+/* ================================================================== start */
+void kmain(uint32_t magic, struct mb_info *mb) {
+    set_color(LGREY, BLACK);
+    gdt_init();
+    idt_init();
+    timer_init(100);
+    __asm__ volatile("sti");
+    int ok = magic == 0x2BADB002;
+    mem_total_kb = (ok && (mb->flags & 1)) ? mb->mem_upper + 1024 : 0;
+    heap = heap_start = ((uint32_t)kernel_end + 0xFFF) & ~0xFFFu;
+    if (ok && (mb->flags & (1 << 12)) && mb->fb_type == 1 && mb->fb_bpp == 32 && mb->fb_addr < 0xFFFFFFFFull) {
+        fb = (uint32_t *)(uint32_t)mb->fb_addr; FW = (int)mb->fb_width; FH = (int)mb->fb_height; FPITCH = (int)(mb->fb_pitch / 4);
+        desktop();
+    }
+    /* no graphics: the classic text shell */
+    vga_clear();
+    char *line = kmalloc(128);
+    cpu_detect();
+    putc('\n'); logo(); putc('\n');
+    set_color(DGREY, BLACK);
+    puts("  [ok] memory segments (GDT)\n  [ok] interrupts (IDT, PIC)\n  [ok] timer 100 Hz\n  [ok] keyboard\n  [ok] ");
+    putu(mem_total_kb / 1024); puts(" MB RAM\n\n");
+    set_color(LGREY, BLACK); puts("  Type "); set_color(WHITE, BLACK); puts("help"); set_color(LGREY, BLACK); puts(" to see what I can do.\n\n");
+    for (;;) {
+        set_color(LCYAN, BLACK); puts("tenketsu"); set_color(DGREY, BLACK); puts(" > "); set_color(WHITE, BLACK);
+        int n = 0;
+        for (;;) {
+            char c = getch();
+            if (c == '\n') { putc('\n'); break; }
+            if (c == '\b') { if (n) { n--; putc('\b'); } continue; }
+            if (n < 126 && c >= ' ' && c < 127) { line[n++] = c; putc(c); }
+        }
+        line[n] = 0;
+        run_cmd(line);
+    }
+}

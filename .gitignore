@@ -2,3 +2,4 @@ build/
 *.iso
 iso/boot/tenketsu.kernel
 src/font.h
+src/assets.h

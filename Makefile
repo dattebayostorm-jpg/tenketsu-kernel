@@ -1,16 +1,19 @@
 # Tenketsu OS build: make -> build/tenketsu.kernel, make iso -> tenketsu-kernel.iso, make run -> QEMU
-CFLAGS = -m32 -std=gnu11 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -nostdlib -O2 -Wall -Wextra -Isrc
+CFLAGS = -m32 -std=gnu11 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -nostdlib -O2 -Wall -Wextra -Wno-misleading-indentation -Isrc
 ASFLAGS = --32
-FONT ?= /usr/share/consolefonts/Lat15-Terminus16.psf.gz
+LIBGCC := $(shell gcc -m32 -print-libgcc-file-name)
+WALLS = build/wall0.o build/wall0b.o build/wall1.o build/wall1b.o
 all: build/tenketsu.kernel
-src/font.h: tools/mkfont.py
-	python3 tools/mkfont.py $(FONT) > $@
-build/kernel.o: src/kernel.c src/font.h
+src/assets.h build/wall0.raw build/wall0b.raw build/wall1.raw build/wall1b.raw: tools/assets.py
+	@mkdir -p build; python3 tools/assets.py src/assets.h build
+build/wall%.o: build/wall%.raw
+	cd build && objcopy -I binary -O elf32-i386 -B i386 wall$*.raw wall$*.o
+build/kernel.o: src/kernel.c src/desktop.c src/apps2.c src/assets.h
 	@mkdir -p build; gcc $(CFLAGS) -c $< -o $@
 build/%.o: src/%.s
 	@mkdir -p build; as $(ASFLAGS) $< -o $@
-build/tenketsu.kernel: build/boot.o build/isr.o build/kernel.o src/linker.ld
-	ld -m elf_i386 -T src/linker.ld -o $@ build/boot.o build/isr.o build/kernel.o
+build/tenketsu.kernel: build/boot.o build/isr.o build/kernel.o $(WALLS) src/linker.ld
+	ld -m elf_i386 -T src/linker.ld -o $@ build/boot.o build/isr.o build/kernel.o $(WALLS) $(LIBGCC)
 	grub-file --is-x86-multiboot $@ && echo "multiboot OK"
 iso: build/tenketsu.kernel
 	cp build/tenketsu.kernel iso/boot/tenketsu.kernel
@@ -18,4 +21,4 @@ iso: build/tenketsu.kernel
 run: iso
 	qemu-system-i386 -cdrom tenketsu-kernel.iso -m 256 -rtc base=localtime
 clean:
-	rm -rf build tenketsu-kernel.iso iso/boot/tenketsu.kernel
+	rm -rf build tenketsu-kernel.iso iso/boot/tenketsu.kernel src/assets.h
