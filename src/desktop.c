@@ -1216,6 +1216,7 @@ static void draw_toast(void) {
 
 #include "shell_ui.c"
 #include "shell_ui2.c"
+#include "extE.c"
 static void stu_open(void) { }
 static void stu_draw(int x, int y, int w, int h) { ux_startup_draw(x, y, w, h); }
 static void stu_mouse(int lx, int ly, int kind) { if (kind == 1) ux_startup_click(lx, ly, 460); }
@@ -1388,6 +1389,7 @@ static void desktop(void) {
     bb = kmalloc((uint32_t)(FW * FH * 4)); tgt = bb;
     ext_register(EXT_EXTRA, (int)(sizeof(EXT_EXTRA) / sizeof(EXT_EXTRA[0])));
     ext_register(EXT_SYS, 1);
+    ext_register(EXT_E, 2);
     ext_register(EXT_A, 10); ext_register(EXT_B, 10); ext_register(EXT_C, 10); ext_register(EXT_D, 10);
     for (int a = 0; a < NAPP; a++) W[a].inst = !AI[a].store;
     fs_init();
