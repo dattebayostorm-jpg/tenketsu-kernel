@@ -17,8 +17,7 @@ q()  { echo "$1" >&3; }
 shot() { rm -f /tmp/$1.ppm; q "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"/tmp/$1.ppm\"}}"; for i in $(seq 40); do [ -s /tmp/$1.ppm ] && break; sleep 0.1; done; sleep 0.3; convert /tmp/$1.ppm shots/$1.png; echo "shot $1"; }
 key() { q "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[{\"type\":\"qcode\",\"data\":\"$1\"}],\"hold-time\":40}}"; sleep 0.13; }
 skey() { q "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[{\"type\":\"qcode\",\"data\":\"shift\"},{\"type\":\"qcode\",\"data\":\"$1\"}],\"hold-time\":40}}"; sleep 0.13; }
-typ() { echo "$1" | sed 's/./&
-/g' | while IFS= read -r ch; do case "$ch" in " ") key spc;; "*") skey 8;; ".") key dot;; "-") key minus;; "/") key slash;; [A-Z]) skey "$(echo "$ch" | tr A-Z a-z)";; "") ;; *) key "$ch";; esac; done; key ret; sleep 0.8; }
+typ() { echo "$1" | fold -w1 | while IFS= read -r ch; do case "$ch" in " ") key spc;; "*") skey 8;; ".") key dot;; "-") key minus;; "/") key slash;; [A-Z]) skey "$(echo "$ch" | tr A-Z a-z)";; "") ;; *) key "$ch";; esac; done; key ret; sleep 0.8; }
 CX=512; CY=384
 mv() { q "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"rel\",\"data\":{\"axis\":\"x\",\"value\":$1}},{\"type\":\"rel\",\"data\":{\"axis\":\"y\",\"value\":$2}}]}}"; sleep 0.04; }
 go() { # glide to an absolute point
