@@ -172,11 +172,16 @@ static void mouse_init(void) {
     m_wait_w(); outb(0x64, 0x60); m_wait_w(); outb(0x60, st);
     m_write(0xF6);                                         /* default settings */
     m_write(0xF4);                                         /* start sending movement packets */
+    for (int i = 0; i < 64 && (inb(0x64) & 1); i++) (void)inb(0x60);   /* throw away leftover replies */
     mx = MW / 2; my = MH / 2; mcycle = 0;
     __asm__ volatile("sti");
 }
 static void mouse_irq(void) {
+    uint8_t st = inb(0x64);
+    if (!(st & 1)) return;                                 /* nothing to read */
     uint8_t b = inb(0x60);
+    if (!(st & 0x20)) return;                              /* that byte came from the keyboard side, not the mouse */
+    if (b == 0xFA && mcycle == 0) return;                  /* a late "acknowledged" reply, not movement */
     if (mcycle == 0 && !(b & 8)) return;                  /* out of sync: the first byte always has bit 3 set */
     mpkt[mcycle++] = b;
     if (mcycle < 3) return;

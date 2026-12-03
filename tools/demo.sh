@@ -27,8 +27,9 @@ go() { # glide to an absolute point
     mv $dx $dy; CX=$((CX+dx)); CY=$((CY+dy))
   done; sleep 0.2; }
 btn() { q "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"btn\",\"data\":{\"down\":$1,\"button\":\"left\"}}]}}"; sleep 0.12; }
-click() { go $1 $2; btn true; btn false; sleep 0.5; }
-drag() { go $1 $2; btn true; go $3 $4; btn false; sleep 0.3; }
+home() { for i in 1 2 3 4 5 6 7; do mv -200 -200; done; sleep 0.2; CX=0; CY=0; }   # slam into the corner: cancels any drift
+click() { home; go $1 $2; btn true; btn false; sleep 0.5; }
+drag() { home; go $1 $2; btn true; go $3 $4; btn false; sleep 0.3; }
 
 # video recorder on the second QMP socket
 touch /tmp/rec
@@ -46,7 +47,7 @@ typ clear; typ "open paint"; sleep 0.8                   # Terminal opens Paint
 click 451 159                                            # cyan
 drag 330 240 560 240; drag 445 240 445 420               # a T
 click 361 159                                            # red
-go 600 300; btn true; go 640 330; go 660 380; go 640 430; go 600 450; go 560 430; go 540 380; go 560 330; go 600 300; btn false
+home; go 600 300; btn true; go 640 330; go 660 380; go 640 430; go 600 450; go 560 430; go 540 380; go 560 330; go 600 300; btn false
 sleep 0.4; shot 4-paint
 click 52 236; sleep 0.8                                  # Snake
 key down; sleep 1.2; key right; sleep 1.4; key up; sleep 1.2; key right; sleep 1.5; shot 5-snake
