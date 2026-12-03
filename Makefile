@@ -8,7 +8,7 @@ src/assets.h build/wall0.raw build/wall0b.raw build/wall1.raw build/wall1b.raw: 
 	@mkdir -p build; python3 tools/assets.py src/assets.h build
 build/wall%.o: build/wall%.raw
 	cd build && objcopy -I binary -O elf32-i386 -B i386 wall$*.raw wall$*.o
-build/kernel.o: src/kernel.c src/desktop.c src/apps2.c src/apps3.c src/net.c src/browser.c src/apps4.c src/apps5.c src/apps6.c src/assets.h
+build/kernel.o: src/kernel.c src/desktop.c src/apps2.c src/apps3.c src/net.c src/browser.c src/apps4.c src/apps5.c src/apps6.c src/extra.c src/assets.h
 	@mkdir -p build; gcc $(CFLAGS) -c $< -o $@
 build/%.o: src/%.s
 	@mkdir -p build; as $(ASFLAGS) $< -o $@

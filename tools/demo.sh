@@ -83,6 +83,9 @@ click 381 144; sleep 1; shot 35-present; key esc; sleep 0.3
 launch music; sleep 0.5; shot 36-music
 launch privacy; sleep 0.5; shot 37-privacy
 launch tips; sleep 0.5; shot 38-tips
+launch weather; sleep 4; shot 39-weather
+launch news; sleep 6; shot 40-news
+launch snip; sleep 0.5; click 263 146; sleep 4; shot 41-snip
 rm -f /tmp/rec; wait $RPID 2>/dev/null
 sleep 1
 T1=$(date +%s.%N)
