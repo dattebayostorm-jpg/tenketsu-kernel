@@ -23,11 +23,12 @@ static void js_err_set(int line, const char *msg) {
     js_err[j] = 0;
 }
 
+static uint32_t js_mut, js_fnmade;          /* bumped on every write / function creation (for frame reclaim) */
 static void *js_alloc(uint32_t n) {
     uint32_t a;
     if (!js_heap) {
-        js_heap = (char *)kmalloc(1024u * 1024u);
-        js_heap_cap = 1024u * 1024u;
+        js_heap = (char *)kmalloc(8u * 1024u * 1024u);
+        js_heap_cap = 8u * 1024u * 1024u;
         js_heap_used = 0;
     }
     if (!js_heap) return 0;
@@ -148,6 +149,7 @@ static JsArr *js_arr_new(void) {
 
 static int js_arr_push(JsArr *a, JsVal v) {
     if (!a) return 0;
+    js_mut++;
     if (a->n >= a->cap) {
         int nc = a->cap ? a->cap * 2 : 4;
         JsVal *nv = (JsVal *)js_alloc((uint32_t)nc * (uint32_t)sizeof(JsVal));
@@ -170,6 +172,7 @@ static JsObj *js_obj_new(void) {
 static int js_obj_set(JsObj *o, const char *k, JsVal v) {
     int i;
     if (!o || !k) return 0;
+    js_mut++;
     for (i = 0; i < o->n; i++) if (js_streq(o->k[i], k)) { o->v[i] = v; return 1; }
     if (o->n >= o->cap) {
         int nc = o->cap ? o->cap * 2 : 4;
@@ -203,6 +206,7 @@ static JsEnv *js_env_new(JsEnv *parent) {
 static int js_env_def(JsEnv *e, const char *k, JsVal v, int mut) {
     int i;
     if (!e || !k) return 0;
+    js_mut++;
     for (i = 0; i < e->n; i++) if (js_streq(e->k[i], k)) { e->v[i] = v; e->mut[i] = mut; return 1; }
     if (e->n >= e->cap) {
         int nc = e->cap ? e->cap * 2 : 8;
@@ -231,7 +235,7 @@ static int js_env_get(JsEnv *e, const char *k, JsVal *out) {
 }
 
 static int js_env_set(JsEnv *e, const char *k, JsVal v) {
-    JsEnv *c = e;
+    JsEnv *c = e; js_mut++;
     while (c) {
         int i;
         for (i = 0; i < c->n; i++) if (js_streq(c->k[i], k)) {
@@ -1112,7 +1116,7 @@ static int js_set_prop(JsVal obj, const char *prop, JsVal v) {
         if (prop[0] >= '0' && prop[0] <= '9') {
             if (idx < 0) return 0;
             while (obj.a->n <= idx) js_arr_push(obj.a, js_undef());
-            obj.a->v[idx] = v; return 1;
+            obj.a->v[idx] = v; js_mut++; return 1;
         }
         return 0;
     }
@@ -1336,11 +1340,13 @@ static JsVal js_call_val(JsVal fn, JsVal thisv, JsVal *args, int nargs, int line
     if (js_depth > 200) { js_err_set(line, "stack overflow"); return js_undef(); }
     if (fn.t == JV_NATIVE) return js_call_native(fn.n, thisv, args, nargs, line);
     if (fn.t != JV_FUNC || !fn.f) { js_err_set(line, "not a function"); return js_undef(); }
+    uint32_t mark = js_heap_used, mutA = js_mut;
     js_depth++;
     e = js_env_new(fn.f->closure);
     if (!e) { js_depth--; js_err_set(line, "out of memory"); return js_undef(); }
     for (i = 0; i < fn.f->nparams; i++)
         js_env_def(e, fn.f->params[i], i < nargs ? args[i] : js_undef(), 1);
+    uint32_t mut0 = js_mut, fn0 = js_fnmade;
     {
         int old_ret = js_have_ret; JsVal old_rv = js_ret_val;
         (void)thisv;
@@ -1354,6 +1360,8 @@ static JsVal js_call_val(JsVal fn, JsVal thisv, JsVal *args, int nargs, int line
         js_have_ret = old_ret; js_ret_val = old_rv;
     }
     js_depth--;
+    /* nothing was written anywhere and no function (closure) was made: the frame is garbage - give it back */
+    if (js_mut == mut0 && js_fnmade == fn0 && !js_err[0] && (r.t == JV_NUM || r.t == JV_BOOL || r.t == JV_UNDEF || r.t == JV_NULL)) { js_heap_used = mark; js_mut = mutA; }
     return r;
 }
 
@@ -1538,7 +1546,7 @@ static JsVal js_eval(JsNode *n, JsEnv *env) {
         v.t = JV_OBJ; v.o = o; return v;
     }
     case N_FUNC: case N_ARROW: {
-        JsFunc *f = (JsFunc *)js_alloc(sizeof(JsFunc)); JsVal v = js_undef();
+        JsFunc *f = (JsFunc *)js_alloc(sizeof(JsFunc)); JsVal v = js_undef(); js_fnmade++;
         if (!f) return js_undef();
         f->nparams = n->nlist; f->params = n->keys; f->body = n->a;
         f->expr_body = (n->kind == N_ARROW) ? n->expr_body : 0;
@@ -1673,8 +1681,8 @@ static void js_reset(void) {
     js_have_ret = js_have_brk = js_have_cont = 0;
     js_global = 0;
     if (!js_heap) {
-        js_heap = (char *)kmalloc(1024u * 1024u);
-        js_heap_cap = 1024u * 1024u;
+        js_heap = (char *)kmalloc(8u * 1024u * 1024u);
+        js_heap_cap = 8u * 1024u * 1024u;
     }
     js_init_builtins();
 }
