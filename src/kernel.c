@@ -129,6 +129,14 @@ static void sleep_ms(uint32_t ms) { uint32_t end = ticks + ms / 10; while (ticks
 #define K_DOWN 0x12
 #define K_LEFT 0x13
 #define K_RIGHT 0x14
+#define K_CA 0x15
+#define K_CC 0x16
+#define K_CX 0x17
+#define K_CZ 0x18
+#define K_CS 0x19
+#define K_CF 0x1A
+#define K_CY 0x1C
+#define K_CN 0x1D
 static const char km[128] = { 0, 27, '1','2','3','4','5','6','7','8','9','0','-','=','\b','\t','q','w','e','r','t','y','u','i','o','p','[',']','\n',
     0,'a','s','d','f','g','h','j','k','l',';','\'','`',0,'\\','z','x','c','v','b','n','m',',','.','/',0,'*',0,' ' };
 static const char kms[128] = { 0, 27, '!','@','#','$','%','^','&','*','(',')','_','+','\b','\t','Q','W','E','R','T','Y','U','I','O','P','{','}','\n',
@@ -173,7 +181,13 @@ static void kb_irq(void) {
     if (ctrl && k == 0x2F) { sc_push(SC_CTRL_V); return; }
     if (ctrl && shift && k == 0x2E) { sc_push(SC_CTRL_SHIFT_C); return; }
     if (!ext && k == 0x3C) { sc_push(SC_F2); return; }
-    if (ctrl) return;                                     /* other Ctrl+key combos: swallow */
+    if (ctrl) {                                           /* Ctrl+letter -> control codes the apps understand */
+        char cc = 0;
+        if (k == 0x1E) cc = 0x15; else if (k == 0x2E) cc = 0x16; else if (k == 0x2D) cc = 0x17; else if (k == 0x2C) cc = 0x18;
+        else if (k == 0x1F) cc = 0x19; else if (k == 0x21) cc = 0x1A; else if (k == 0x15) cc = 0x1C; else if (k == 0x31) cc = 0x1D;
+        if (cc) kbuf[khead++] = cc;
+        return;
+    }
     char c = 0;
     if (k == 0x48) c = K_UP; else if (k == 0x50) c = K_DOWN; else if (k == 0x4B) c = K_LEFT; else if (k == 0x4D) c = K_RIGHT;
     else if (!ext) {
@@ -187,12 +201,12 @@ static int haskey(void) { return khead != ktail; }
 static char getch(void) { while (khead == ktail) __asm__ volatile("hlt"); return kbuf[ktail++]; }
 
 /* ------------------------------------------------------------------ mouse (PS/2) */
-static volatile int mx, my, mbtn, mmoved;
+static volatile int mx, my, mbtn, mmoved, mwheel; static int mplen = 3;
 struct mevent { uint8_t type; int16_t x, y; };      /* type: 0 left up, 1 left down, 2 right up, 3 right down */
 static volatile struct mevent mev[256];
 static volatile uint8_t mev_head, mev_tail;
 static int MW = 1024, MH = 768;
-static uint8_t mpkt[3];
+static uint8_t mpkt[4];
 static int mcycle;
 static void m_wait_w(void) { int t = 100000; while (t-- && (inb(0x64) & 2)) ; }
 static void m_wait_r(void) { int t = 100000; while (t-- && !(inb(0x64) & 1)) ; }
@@ -204,6 +218,9 @@ static void mouse_init(void) {
     uint8_t st = (uint8_t)((inb(0x60) | 2) & ~0x20);       /* turn on IRQ 12, turn on the mouse clock */
     m_wait_w(); outb(0x64, 0x60); m_wait_w(); outb(0x60, st);
     m_write(0xF6);                                         /* default settings */
+    m_write(0xF3); m_write(200); m_write(0xF3); m_write(100); m_write(0xF3); m_write(80);   /* IntelliMouse knock: unlocks the wheel */
+    m_wait_w(); outb(0x64, 0xD4); m_wait_w(); outb(0x60, 0xF2); m_wait_r(); (void)inb(0x60); m_wait_r();
+    if (inb(0x60) == 3) mplen = 4;
     m_write(0xF4);                                         /* start sending movement packets */
     for (int i = 0; i < 64 && (inb(0x64) & 1); i++) (void)inb(0x60);   /* throw away leftover replies */
     mx = MW / 2; my = MH / 2; mcycle = 0;
@@ -217,7 +234,7 @@ static void mouse_irq(void) {
     if (b == 0xFA && mcycle == 0) return;                  /* a late "acknowledged" reply, not movement */
     if (mcycle == 0 && !(b & 8)) return;                  /* out of sync: the first byte always has bit 3 set */
     mpkt[mcycle++] = b;
-    if (mcycle < 3) return;
+    if (mcycle < mplen) return;
     mcycle = 0;
     if (mpkt[0] & 0xC0) return;                            /* overflow: drop it */
     int dx = (int)mpkt[1] - ((mpkt[0] << 4) & 0x100);
@@ -226,6 +243,7 @@ static void mouse_irq(void) {
     if (x < 0) x = 0; if (y < 0) y = 0; if (x >= MW) x = MW - 1; if (y >= MH) y = MH - 1;
     int nb = mpkt[0] & 7, ob = mbtn;
     mx = x; my = y; mbtn = nb; mmoved = 1;
+    if (mplen == 4) { int z = (int)(mpkt[3] & 0x0F); if (z & 8) z -= 16; mwheel += z; }
     /* queue button changes so a quick click is never lost, however long a frame takes to draw */
     for (int b = 0; b < 2; b++) if ((nb ^ ob) & (1 << b)) {
         uint8_t n = (uint8_t)(mev_head + 1);

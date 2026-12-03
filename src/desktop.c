@@ -278,7 +278,7 @@ static AppInfo AI[NMAX] = {
     { "Backup", "backup", "Snapshots of your files", 520, 420, 0 },
     { "Timer & Alarms", "timer", "Timers, alarms and focus sessions", 440, 420, 0 },
 };
-typedef struct { int x, y, w, h, open, min, inst; } Win;
+typedef struct { int x, y, w, h, open, min, inst, max, sx, sy, sw, sh; } Win;
 static Win W[NMAX];
 static int Z[NMAX], NZ;
 static int top_app(void) { for (int i = NZ - 1; i >= 0; i--) if (!W[Z[i]].min) return Z[i]; return -1; }
@@ -410,9 +410,28 @@ static void edit_load(int fi) {
     else { scpy(efile, "untitled.txt", 28); elen = 0; eb[0] = 0; }
     ecur = elen; edirty = 0;
 }
+static void clip_set(const char *s);
+static void notify(const char *t, const char *x);
+static char eub[FMAX]; static int eulen, eucur, ehas_undo, esel; static uint32_t esnap_t;
+static void edit_snap(void) { if (ticks - esnap_t > 100 || !ehas_undo) { kmemcpy(eub, eb, (uint32_t)elen + 1); eulen = elen; eucur = ecur; ehas_undo = 1; } esnap_t = ticks; }
 static void edit_open(void) { }
 static void edit_save(void) { fs_write(fs_create(efile), eb, elen); edirty = 0; emsg_t = (int)ticks; }
 static void edit_key(char c) {
+    if (c == K_CA) { esel = 1; return; }
+    if (c == K_CS) { edit_save(); notify("Saved", efile); return; }
+    if (c == K_CC || c == K_CX) {
+        char t[128]; int k = 0;
+        if (esel) { for (int i = 0; i < elen && k < 127; i++) t[k++] = eb[i]; }
+        else { int ls = ecur; while (ls > 0 && eb[ls - 1] != 10) ls--; for (int i = ls; i < elen && eb[i] != 10 && k < 127; i++) t[k++] = eb[i]; }
+        t[k] = 0; clip_set(t);
+        if (c == K_CX && esel) { edit_snap(); elen = 0; ecur = 0; eb[0] = 0; edirty = 1; }
+        notify(c == K_CC ? "Copied" : "Cut", esel ? "the whole text" : "the current line");
+        esel = 0; return;
+    }
+    if (c == K_CZ) { if (ehas_undo) { static char tmp[FMAX]; int tl = elen, tc = ecur; kmemcpy(tmp, eb, (uint32_t)elen + 1); kmemcpy(eb, eub, (uint32_t)eulen + 1); elen = eulen; ecur = eucur; kmemcpy(eub, tmp, (uint32_t)tl + 1); eulen = tl; eucur = tc; edirty = 1; } return; }
+    if (esel && ((c >= 32 && c < 127) || c == 8 || c == 10)) { edit_snap(); elen = 0; ecur = 0; eb[0] = 0; esel = 0; if (c == 8) return; }
+    esel = 0;
+    if (c == 8 || (c >= 32 && c < 127) || c == 10) edit_snap();
     if (c == K_LEFT) { if (ecur) ecur--; return; }
     if (c == K_RIGHT) { if (ecur < elen) ecur++; return; }
     if (c == K_UP || c == K_DOWN) {
@@ -440,7 +459,8 @@ static void edit_draw(int x, int y, int w, int h) {
     button(x + w - 104, y + 13, 80, 28, "Save", 1);
     button(x + w - 194, y + 13, 80, 28, "New", 0);
     int ex = x + 12, ey = y + 54, ew = w - 24, eh = h - 64;
-    rrect(ex, ey, ew, eh, 10, 0xF8FAFC, 245);
+    rrect(ex, ey, ew, eh, 10, esel ? blend(0xF8FAFC, ACC, 60) : 0xF8FAFC, 245);
+    ftr(x + w - 206, y + 18, "Ctrl+A C X V Z S", C_FAINT, &F_SM);
     int cw = mono_w(), lh = F_MONO.h, cols = (ew - 28) / cw, rows = (eh - 20) / lh;
     int r = 0, c = 0, cx = -1, cy = -1;
     char one[2] = { 0, 0 };
@@ -912,6 +932,17 @@ static void close_app(int a) {
     W[a].open = 0; W[a].min = 0; int k = 0; for (int i = 0; i < NZ; i++) if (Z[i] != a) Z[k++] = Z[i]; NZ = k;
     if (a == A_PIANO || a == A_MUSIC) beep_off();
 }
+static int resizable(int a) {
+    if (a == A_BROWSER || a == A_EDIT || a == A_FILES || a == A_TASK) return 1;
+    if (a >= NCORE) { const char *c = AI[a].cmd; return kstreq(c, "wikipedia") || kstreq(c, "reader") || kstreq(c, "search") || kstreq(c, "headlines") || kstreq(c, "dictionary"); }
+    return 0;
+}
+static void toggle_max(int a) {
+    Win *w = &W[a];
+    if (!resizable(a)) { w->x = (FW - w->w) / 2; w->y = TOPH + (FH - TOPH - 96 - w->h) / 2; if (w->y < TOPH + 4) w->y = TOPH + 4; return; }
+    if (!w->max) { w->sx = w->x; w->sy = w->y; w->sw = w->w; w->sh = w->h; w->x = 0; w->y = TOPH; w->w = FW; w->h = FH - TOPH - 88; w->max = 1; }
+    else { w->x = w->sx; w->y = w->sy; w->w = w->sw; w->h = w->sh; w->max = 0; }
+}
 static void draw_window(int a) {
     Win *w = &W[a]; int x = w->x, y = w->y, ww = w->w, hh = w->h, f = top_app() == a;
     shadow(x, y, ww, hh, 14);
@@ -927,6 +958,7 @@ static void draw_window(int a) {
     aicon(a, 0, x + ww / 2 - ftw(AI[a].name, &F_UIB) / 2 - 30, y + 9, f ? 255 : 150);
     ftc(x + ww / 2, y + (TITLEH - F_UIB.h) / 2, AI[a].name, f ? C_TXT : C_DIM, &F_UIB);
     app_draw(a, x + 1, y + TITLEH + 1, ww - 2, hh - TITLEH - 2);
+    if (resizable(a) && !w->max) for (int k = 0; k < 3; k++) tline(x + ww - 6 - k * 5, y + hh - 4, x + ww - 4, y + hh - 6 - k * 5, 2, 0x94A3B8);
 }
 
 /* ================================================================== shell UI: top bar, dock, launcher, lock screen, toast */
@@ -1263,6 +1295,7 @@ static void handle_shortcut(int sc) {
     }
 }
 /* ================================================================== input */
+static int rsz_app = -1;
 static int drag_app = -1, drag_dx, drag_dy, cap_app = -1, prev_l, prev_r;
 static void unlock(void) { if (!unlocking && locked) { unlocking = 1; unlock_t = ticks; } }
 static void on_press(int x, int y) {
@@ -1291,11 +1324,16 @@ static void on_press(int x, int y) {
         if (y < w->y + TITLEH) {
             for (int k = 0; k < 3; k++) if (inr(x, y, w->x + 22 + k * 22 - 9, w->y + 11, 18, 18)) {
                 if (k == 0) close_app(a); else if (k == 1) w->min = 1;
-                else { w->x = (FW - w->w) / 2; w->y = TOPH + (FH - TOPH - 96 - w->h) / 2; if (w->y < TOPH + 4) w->y = TOPH + 4; }
+                else toggle_max(a);
                 return;
             }
+            static uint32_t lt_t; static int lt_a = -1;
+            if (lt_a == a && ticks - lt_t < 40) { toggle_max(a); lt_a = -1; return; }
+            lt_a = a; lt_t = ticks;
+            if (w->max) return;
             drag_app = a; drag_dx = x - w->x; drag_dy = y - w->y; shk_lastx = x; shk_n = 0; return;
         }
+        if (resizable(a) && !w->max && x >= w->x + w->w - 18 && y >= w->y + w->h - 18) { rsz_app = a; return; }
         cap_app = a; app_mouse(a, x - w->x - 1, y - w->y - TITLEH - 1, 1, w->w - 2, w->h - TITLEH - 2);
         return;
     }
@@ -1315,6 +1353,7 @@ static void on_right(int x, int y) {
     if (y > TOPH && dock_hit(x, y) == -2) ui_ctx_show(x, y);
 }
 static void on_drag(int x, int y) {
+    if (rsz_app >= 0) { Win *w = &W[rsz_app]; int nw = x - w->x, nh = y - w->y; if (nw < 380) nw = 380; if (nh < 260) nh = 260; if (w->x + nw > FW) nw = FW - w->x; if (w->y + nh > FH - 8) nh = FH - 8 - w->y; w->w = nw; w->h = nh; return; }
     if (drag_app >= 0) {
         int dx = x - shk_lastx;
         if (dx > 25 || dx < -25) {
@@ -1331,7 +1370,7 @@ static void on_drag(int x, int y) {
 }
 static void on_release(int x, int y) {
     if (cap_app >= 0 && W[cap_app].open) { Win *w = &W[cap_app]; app_mouse(cap_app, x - w->x - 1, y - w->y - TITLEH - 1, 3, w->w - 2, w->h - TITLEH - 2); }
-    drag_app = -1; cap_app = -1;
+    drag_app = -1; cap_app = -1; rsz_app = -1;
 }
 
 #include "tsh.c"
@@ -1419,6 +1458,16 @@ static void desktop(void) {
             else prev_r = 0;
         }
         if (prev_l && (mbtn & 1) && mmoved) on_drag(mx, my);
+        if (mwheel) {
+            int z = mwheel; mwheel = 0;
+            for (int i = NZ - 1; i >= 0; i--) {
+                int a = Z[i]; Win *w = &W[a];
+                if (w->min || !inr(mx, my, w->x, w->y, w->w, w->h)) continue;
+                if (a == A_BROWSER) b_scroll_by(z * 80, w->h - TITLEH - BBAR - 32);
+                else if (resizable(a) || a == A_TIPS) { char k = z > 0 ? K_DOWN : K_UP; int n = (z > 0 ? z : -z) * 2; for (int j = 0; j < n; j++) app_key(a, k); }
+                break;
+            }
+        }
         if (want_open >= 0) { open_app(want_open); want_open = -1; }
         for (int a = 0; a < NAPP; a++) if (W[a].open) app_tick(a);
         fx_tick();
