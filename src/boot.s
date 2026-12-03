@@ -1,6 +1,6 @@
-/* Tenketsu Kernel: entry point. GRUB (multiboot) loads us, we set up a stack and jump to C. */
+/* Tenketsu OS: entry point. GRUB (multiboot) loads us, we set up a stack and jump to C. */
 .set MB_MAGIC,    0x1BADB002
-.set MB_FLAGS,    (1<<0) | (1<<1)          /* align modules, give us a memory map */
+.set MB_FLAGS,    (1<<0) | (1<<1) | (1<<2)  /* align modules, memory map, and a graphics mode please */
 .set MB_CHECKSUM, -(MB_MAGIC + MB_FLAGS)
 
 .section .multiboot
@@ -8,11 +8,16 @@
 .long MB_MAGIC
 .long MB_FLAGS
 .long MB_CHECKSUM
+.long 0, 0, 0, 0, 0       /* address fields (unused: we are an ELF) */
+.long 0                   /* mode type: linear framebuffer */
+.long 1024                /* width */
+.long 768                 /* height */
+.long 32                  /* bits per pixel */
 
 .section .bss
 .align 16
 stack_bottom:
-.skip 32768
+.skip 65536
 stack_top:
 
 .section .text
