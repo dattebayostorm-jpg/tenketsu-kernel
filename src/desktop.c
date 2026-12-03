@@ -311,6 +311,7 @@ static void aicon(int a, int kind, int x, int y, unsigned alpha) {   /* kind 0 =
 #include "crypto.c"
 #include "tls.c"
 #include "disk.c"
+#include "js.c"
 #include "browser.c"
 #include "apps4.c"
 #include "apps5.c"
@@ -1431,6 +1432,7 @@ static void desktop(void) {
     ext_register(EXT_EXTRA, (int)(sizeof(EXT_EXTRA) / sizeof(EXT_EXTRA[0])));
     ext_register(EXT_SYS, 1);
     ext_register(EXT_E, 2);
+    ext_register(EXT_J, 1);
     ext_register(EXT_A, 10); ext_register(EXT_B, 10); ext_register(EXT_C, 10); ext_register(EXT_D, 10);
     for (int a = 0; a < NAPP; a++) W[a].inst = !AI[a].store;
     fs_init();

@@ -21,6 +21,20 @@ static int lrx[NLINK > 300 ? 300 : NLINK][5]; static int nlr;  /* link hit boxes
 static int lc(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 static int ieq(const char *a, const char *b, int n) { for (int i = 0; i < n; i++) if (lc(a[i]) != lc(b[i])) return 0; return 1; }
 
+/* ---------------------------------------------------------------- page scripts (TenketsuJS) */
+static int b_scripts_run, b_scripts_err;
+static void b_word(const char *w, int n);
+static void b_break(int para);
+static void b_js_out(const char *s) {               /* document.write / console.log output becomes page text */
+    char w[256]; int n = 0;
+    for (;; s++) { char c = *s; if (!c || c == ' ' || c == 10 || c == 9) { if (n) b_word(w, n); n = 0; if (c == 10) b_break(0); if (!c) break; } else if (n < 250) w[n++] = c; }
+}
+static void b_run_script(const char *src, int len) {
+    if (len > 6000) return;                       /* big modern scripts: beyond TenketsuJS 0.1 */
+    void (*saved)(const char *) = js_out; js_out = b_js_out;
+    js_reset(); if (js_run(src, len) != 0) b_scripts_err++;
+    js_out = saved; b_scripts_run++;
+}
 /* ---------------------------------------------------------------- HTML -> words */
 static int cur_link = -1, cur_fl, pend_fl, in_head;
 static void b_word(const char *w, int n) {
@@ -50,6 +64,10 @@ static void html_parse(const char *h, int n) {
             if (!close && (kstreq(tag, "script") || kstreq(tag, "style") || kstreq(tag, "noscript") || kstreq(tag, "svg") || kstreq(tag, "title"))) {
                 char endt[16] = "</"; scat(endt, tag); int el = (int)kstrlen(endt), start = i;
                 while (i + el < n && !ieq(h + i, endt, el)) i++;
+                if (kstreq(tag, "script")) {                      /* inline JavaScript: run it with TenketsuJS */
+                    int has_src = 0; for (int q = ts; q + 3 < te; q++) if (ieq(h + q, "src=", 4)) has_src = 1;
+                    if (!has_src && i > start) b_run_script(h + start, i - start);
+                }
                 if (kstreq(tag, "title")) { int k = 0; for (int q = start; q < i && k < 90; q++) { char ch = h[q]; if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' '; if (ch != ' ' || (k && b_title[k - 1] != ' ')) b_title[k++] = ch; } b_title[k] = 0; }
                 while (i < n && h[i] != '>') i++; i++; continue;
             }
