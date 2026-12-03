@@ -226,6 +226,15 @@ static void net_poll(void) {
     }
 }
 
+/* ------------------------------------------------------------------ connection log (shown in the Security app) */
+#define NLOG 24
+static char nlog[NLOG][72]; static uint32_t nlog_t[NLOG]; static int nlog_n;
+static void net_log(const char *a, const char *b) {
+    int i = nlog_n < NLOG ? nlog_n++ : NLOG - 1;
+    if (nlog_n >= NLOG && i == NLOG - 1) { for (int k = 1; k < NLOG; k++) { scpy(nlog[k - 1], nlog[k], 72); nlog_t[k - 1] = nlog_t[k]; } }
+    scpy(nlog[i], a, 72); scat(nlog[i], b); nlog_t[i] = ticks;
+}
+
 /* ------------------------------------------------------------------ high level */
 static void net_init(void) {
     net_found = rtl_init();
@@ -239,6 +248,7 @@ static void net_init(void) {
     if (dhcp_state != 3) { myip = 0x0A00020F; gwip = 0x0A000202; dnsip = 0x0A000203; }   /* QEMU defaults */
     if (!gwip) gwip = 0x0A000202; if (!dnsip) dnsip = 0x0A000203;
     net_up = 1;
+    { char b[24]; ip_str(myip, b); net_log("network on, address ", b); }
 }
 static uint32_t parse_ip(const char *s) {
     uint32_t ip = 0; for (int k = 0; k < 4; k++) { int v = 0, n = 0; while (*s >= '0' && *s <= '9') { v = v * 10 + (*s++ - '0'); n++; } if (!n || v > 255) return 0; ip = (ip << 8) | (uint32_t)v; if (k < 3) { if (*s != '.') return 0; s++; } } return *s ? 0 : ip;
@@ -254,13 +264,14 @@ static uint32_t dns_resolve(const char *name) {
     for (int tries = 0; tries < 3; tries++) {
         dns_done = 0; udp_send(dnsip, 53000, 53, q, o);
         uint32_t t0 = ticks; while (ticks - t0 < 150 && !dns_done) net_poll();
-        if (dns_done == 1) return dns_ans;
+        if (dns_done == 1) { char b[24]; ip_str(dns_ans, b); char t[72]; scpy(t, "DNS lookup  ", 72); scat(t, name); scat(t, " -> "); net_log(t, b); return dns_ans; }
         if (dns_done == -1) return 0;
     }
     return 0;
 }
 /* blocking HTTP GET into buf. returns body offset (>=0) or -1, status in *code, total length in *outlen */
 static int tcp_get(uint32_t ip, int port, const char *req, uint8_t *buf, uint32_t cap, uint32_t *outlen) {
+    { char b[24], t[72]; ip_str(ip, b); scpy(t, "connect  ", 72); scat(t, b); scat(t, " port "); char pn[8]; num_str((uint32_t)port, pn); scat(t, pn); net_log(t, ""); }
     t_rip = ip; t_rport = port; t_lport = 40000 + (int)(ticks % 20000); tbuf_in = buf; tin_len = 0; tin_cap = cap;
     snd_nxt = ticks * 2654435761u; rcv_nxt = 0; tst = T_SYN;
     for (int tries = 0; tries < 3 && tst == T_SYN; tries++) { tcp_send(TF_SYN, 0, 0); uint32_t t0 = ticks; while (ticks - t0 < 150 && tst == T_SYN) net_poll(); }

@@ -487,7 +487,7 @@ ICONS = [("FILES", icon_files), ("TERM", icon_terminal), ("EDIT", icon_editor), 
          ("G2048", icon_2048), ("TTT", icon_ttt), ("MUSIC", icon_music), ("NOTES", icon_notes), ("PRIV", icon_privacy), ("BROWSER", icon_browser),
          ("TODO", icon_todo), ("SHEETS", icon_sheets), ("ASSIST", icon_assist), ("TIPS", icon_tips), ("SOL", icon_sol),
          ("CHESS", icon_chess), ("SUDOKU", icon_sudoku), ("DOCS", icon_docs), ("SLIDES", icon_slides),
-         ("WEATHER", icon_weather), ("NEWS", icon_news), ("SNIP", icon_snip)]
+         ("WEATHER", icon_weather), ("NEWS", icon_news), ("SNIP", icon_snip), ("SEC", icon_privacy)]
 NI = len(ICONS)
 for nm, fn in ICONS:
     img(nm + "_S", fn(50)); img(nm + "_L", fn(72)); img(nm + "_T", fn(22))
