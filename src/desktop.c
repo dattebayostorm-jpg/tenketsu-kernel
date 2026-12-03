@@ -1043,10 +1043,14 @@ static void desktop(void) {
             int a = top_app();
             if (a >= 0) app_key(a, c);
         }
-        int l = mbtn & 1, r = (mbtn >> 1) & 1, x = mx, y = my;
-        if (l && !prev_l) on_press(x, y); else if (l && prev_l) on_drag(x, y); else if (!l && prev_l) on_release(x, y);
-        if (r && !prev_r) on_right(x, y);
-        prev_l = l; prev_r = r;
+        while (mev_tail != mev_head) {                  /* every press/release, in order, from the mouse driver */
+            struct mevent e; e.type = mev[mev_tail].type; e.x = mev[mev_tail].x; e.y = mev[mev_tail].y; mev_tail++;
+            if (e.type == 1) { on_press(e.x, e.y); prev_l = 1; }
+            else if (e.type == 0) { if (prev_l) on_release(e.x, e.y); prev_l = 0; }
+            else if (e.type == 3) { on_right(e.x, e.y); prev_r = 1; }
+            else prev_r = 0;
+        }
+        if (prev_l && (mbtn & 1) && mmoved) on_drag(mx, my);
         if (want_open >= 0) { open_app(want_open); want_open = -1; }
         for (int a = 0; a < NAPP; a++) if (W[a].open) app_tick(a);
         if (unlocking && ticks - unlock_t >= 30) { unlocking = 0; locked = 0; toast_t = ticks; }

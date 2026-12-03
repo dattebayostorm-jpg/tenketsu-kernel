@@ -157,6 +157,9 @@ static char getch(void) { while (khead == ktail) __asm__ volatile("hlt"); return
 
 /* ------------------------------------------------------------------ mouse (PS/2) */
 static volatile int mx, my, mbtn, mmoved;
+struct mevent { uint8_t type; int16_t x, y; };      /* type: 0 left up, 1 left down, 2 right up, 3 right down */
+static volatile struct mevent mev[256];
+static volatile uint8_t mev_head, mev_tail;
 static int MW = 1024, MH = 768;
 static uint8_t mpkt[3];
 static int mcycle;
@@ -190,7 +193,13 @@ static void mouse_irq(void) {
     int dy = (int)mpkt[2] - ((mpkt[0] << 3) & 0x100);
     int x = mx + dx, y = my - dy;
     if (x < 0) x = 0; if (y < 0) y = 0; if (x >= MW) x = MW - 1; if (y >= MH) y = MH - 1;
-    mx = x; my = y; mbtn = mpkt[0] & 7; mmoved = 1;
+    int nb = mpkt[0] & 7, ob = mbtn;
+    mx = x; my = y; mbtn = nb; mmoved = 1;
+    /* queue button changes so a quick click is never lost, however long a frame takes to draw */
+    for (int b = 0; b < 2; b++) if ((nb ^ ob) & (1 << b)) {
+        uint8_t n = (uint8_t)(mev_head + 1);
+        if (n != mev_tail) { mev[mev_head].type = (uint8_t)(b * 2 + ((nb >> b) & 1)); mev[mev_head].x = (int16_t)x; mev[mev_head].y = (int16_t)y; mev_head = n; }
+    }
 }
 
 /* ------------------------------------------------------------------ CPU exceptions + interrupt dispatch */
