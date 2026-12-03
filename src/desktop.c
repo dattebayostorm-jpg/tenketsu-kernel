@@ -457,9 +457,8 @@ static void files_rename_start(void) { if (fsel < 0) return; fren = 1; scpy(frbu
 static void files_key(char c) {
     if (!fren) return;
     if (c == 27) { fren = 0; return; }
-    if (c == '
-') { frbuf[frn] = 0; if (frn && fs_find(frbuf) < 0 && fsel >= 0) scpy(FS[fsel].name, frbuf, 28); fren = 0; return; }
-    if (c == '') { if (frn) frn--; frbuf[frn] = 0; return; }
+    if (c == 10) { frbuf[frn] = 0; if (frn && fs_find(frbuf) < 0 && fsel >= 0) scpy(FS[fsel].name, frbuf, 28); fren = 0; return; }
+    if (c == 8) { if (frn) frn--; frbuf[frn] = 0; return; }
     if (c > ' ' && c < 127 && c != '/' && frn < 26) { frbuf[frn++] = c; frbuf[frn] = 0; }
 }
 static void files_open(void) { fsel = -1; fren = 0; }

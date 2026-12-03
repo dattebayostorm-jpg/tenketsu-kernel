@@ -180,8 +180,7 @@ static void kb_irq(void) {
         c = shift ? kms[k] : km[k];
         if (caps && c >= 'a' && c <= 'z') c = (char)(c - 32); else if (caps && c >= 'A' && c <= 'Z' && shift) c = (char)(c + 32);
     }
-    if (ext && k == 0x1C) c = '
-';                      /* keypad Enter */
+    if (ext && k == 0x1C) c = 10;                         /* keypad Enter */
     if (c) { kbuf[khead++] = c; }
 }
 static int haskey(void) { return khead != ktail; }
