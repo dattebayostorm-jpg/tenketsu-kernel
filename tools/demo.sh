@@ -87,6 +87,9 @@ launch weather; sleep 4; shot 39-weather
 launch news; sleep 6; shot 40-news
 launch snip; sleep 0.5; click 263 146; sleep 4; shot 41-snip
 launch security; sleep 0.6; shot 42-security
+launch disk; sleep 0.5; shot 43-disk
+launch backup; sleep 0.5; shot 44-backup
+launch timer; sleep 0.5; shot 45-timer
 rm -f /tmp/rec; wait $RPID 2>/dev/null
 sleep 1
 T1=$(date +%s.%N)

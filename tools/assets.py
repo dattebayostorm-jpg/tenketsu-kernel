@@ -480,6 +480,32 @@ def icon_snip(n):
     return finish(im, n)
 
 
+def icon_disk(n):
+    im, N = squircle(n, "#A78BFA", "#4C1D95"); d = ImageDraw.Draw(im)
+    d.pieslice([N * 0.2, N * 0.2, N * 0.8, N * 0.8], -90, 160, fill=(255, 255, 255, 250))
+    d.pieslice([N * 0.2, N * 0.2, N * 0.8, N * 0.8], 160, 270, fill=(34, 211, 238, 255))
+    d.ellipse([N * 0.36, N * 0.36, N * 0.64, N * 0.64], fill=(91, 33, 182, 255))
+    return finish(im, n)
+
+
+def icon_backup(n):
+    im, N = squircle(n, "#2DD4BF", "#0F766E"); d = ImageDraw.Draw(im)
+    w = max(2, int(N * 0.06))
+    d.arc([N * 0.22, N * 0.22, N * 0.78, N * 0.78], 40, 330, fill=(255, 255, 255, 250), width=w)
+    d.polygon([(N * 0.72, N * 0.18), (N * 0.8, N * 0.38), (N * 0.6, N * 0.36)], fill=(255, 255, 255, 250))
+    d.line([(N * 0.5, N * 0.34), (N * 0.5, N * 0.52), (N * 0.62, N * 0.6)], fill=(255, 255, 255, 250), width=w)
+    return finish(im, n)
+
+
+def icon_timer(n):
+    im, N = squircle(n, "#F97316", "#9A3412"); d = ImageDraw.Draw(im)
+    d.polygon([(N * 0.3, N * 0.2), (N * 0.7, N * 0.2), (N * 0.52, N * 0.5), (N * 0.7, N * 0.8), (N * 0.3, N * 0.8), (N * 0.48, N * 0.5)], fill=(255, 255, 255, 250))
+    d.polygon([(N * 0.37, N * 0.74), (N * 0.63, N * 0.74), (N * 0.5, N * 0.58)], fill=(249, 115, 22, 255))
+    d.line([(N * 0.26, N * 0.2), (N * 0.74, N * 0.2)], fill=(255, 255, 255, 255), width=max(2, int(N * 0.05)))
+    d.line([(N * 0.26, N * 0.8), (N * 0.74, N * 0.8)], fill=(255, 255, 255, 255), width=max(2, int(N * 0.05)))
+    return finish(im, n)
+
+
 # order must match the app list in src/desktop.c
 ICONS = [("FILES", icon_files), ("TERM", icon_terminal), ("EDIT", icon_editor), ("CALC", icon_calc), ("PAINT", icon_paint),
          ("CLOCK", icon_clock), ("CAL", icon_calendar), ("TASK", icon_system), ("SET", icon_settings), ("STORE", icon_store),
@@ -487,7 +513,8 @@ ICONS = [("FILES", icon_files), ("TERM", icon_terminal), ("EDIT", icon_editor), 
          ("G2048", icon_2048), ("TTT", icon_ttt), ("MUSIC", icon_music), ("NOTES", icon_notes), ("PRIV", icon_privacy), ("BROWSER", icon_browser),
          ("TODO", icon_todo), ("SHEETS", icon_sheets), ("ASSIST", icon_assist), ("TIPS", icon_tips), ("SOL", icon_sol),
          ("CHESS", icon_chess), ("SUDOKU", icon_sudoku), ("DOCS", icon_docs), ("SLIDES", icon_slides),
-         ("WEATHER", icon_weather), ("NEWS", icon_news), ("SNIP", icon_snip), ("SEC", icon_privacy)]
+         ("WEATHER", icon_weather), ("NEWS", icon_news), ("SNIP", icon_snip), ("SEC", icon_privacy),
+         ("DISK", icon_disk), ("BACKUP", icon_backup), ("TIMER", icon_timer)]
 NI = len(ICONS)
 for nm, fn in ICONS:
     img(nm + "_S", fn(50)); img(nm + "_L", fn(72)); img(nm + "_T", fn(22))
