@@ -184,12 +184,38 @@ def tk_mark(N, d, cx, cy, R, white=(255, 255, 255, 255)):
 
 
 def icon_about(n):
-    im, N = squircle(n, "#A78BFA", "#5B21B6"); d = ImageDraw.Draw(im)
-    tk_mark(N, d, N / 2, N / 2, N * 0.24)
+    im, N = squircle(n, "#0B1530", "#020617")
+    if os.path.exists(LOGO_FILE):
+        lg = logo_rgba().resize((int(N * 0.86), int(N * 0.86)), Image.LANCZOS); im.alpha_composite(lg, (int(N * 0.07), int(N * 0.07)))
+    else:
+        tk_mark(N, ImageDraw.Draw(im), N / 2, N / 2, N * 0.24)
     return finish(im, n)
 
 
+LOGO_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.jpg")
+_logo_rgba = None
+
+
+def logo_rgba():
+    """The Tenketsu logo (neon on black): crop to the emblem and turn the black background into transparency."""
+    global _logo_rgba
+    if _logo_rgba is None:
+        src = Image.open(LOGO_FILE).convert("RGB")
+        w, h = src.size; cx, cy = w * 0.5, h * 0.49; r = min(w, h) * 0.47
+        src = src.crop((int(cx - r), int(cy - r), int(cx + r), int(cy + r))).resize((512, 512), Image.LANCZOS)
+        px = []
+        for (rr, gg, bb) in src.getdata():
+            a = max(rr, gg, bb)
+            if a < 18: px.append((0, 0, 0, 0)); continue
+            k = 255.0 / a
+            px.append((min(255, int(rr * k)), min(255, int(gg * k)), min(255, int(bb * k)), min(255, int((a - 18) * 1.35))))
+        out = Image.new("RGBA", (512, 512)); out.putdata(px); _logo_rgba = out
+    return _logo_rgba
+
+
 def logo(n):
+    if os.path.exists(LOGO_FILE):
+        return logo_rgba().resize((n, n), Image.LANCZOS)
     N = n * S
     im = Image.new("RGBA", (N, N), (0, 0, 0, 0))
     tk_mark(N, ImageDraw.Draw(im), N / 2, N / 2, N * 0.38)
@@ -345,11 +371,93 @@ def icon_browser(n):
     return finish(im, n)
 
 
+def icon_todo(n):
+    im, N = squircle(n, "#60A5FA", "#1D4ED8"); d = ImageDraw.Draw(im)
+    for i in range(3):
+        y = N * (0.3 + i * 0.2); d.ellipse([N * 0.2, y - N * 0.06, N * 0.32, y + N * 0.06], outline=(255, 255, 255, 255), width=max(2, int(N * 0.03)))
+        d.line([(N * 0.4, y), (N * 0.8, y)], fill=(255, 255, 255, 230), width=max(2, int(N * 0.04)))
+    d.line([(N * 0.22, N * 0.3), (N * 0.26, N * 0.34), (N * 0.33, N * 0.24)], fill=(74, 222, 128, 255), width=max(2, int(N * 0.04)))
+    return finish(im, n)
+
+
+def icon_sheets(n):
+    im, N = squircle(n, "#4ADE80", "#15803D"); d = ImageDraw.Draw(im)
+    d.rounded_rectangle([N * 0.2, N * 0.2, N * 0.8, N * 0.8], radius=N * 0.05, fill=(255, 255, 255, 245))
+    for k in range(1, 4):
+        d.line([(N * 0.2, N * (0.2 + k * 0.15)), (N * 0.8, N * (0.2 + k * 0.15))], fill=(22, 163, 74, 255), width=max(1, int(N * 0.02)))
+    d.line([(N * 0.42, N * 0.2), (N * 0.42, N * 0.8)], fill=(22, 163, 74, 255), width=max(1, int(N * 0.02)))
+    return finish(im, n)
+
+
+def icon_assist(n):
+    im, N = squircle(n, "#F472B6", "#6D28D9"); d = ImageDraw.Draw(im)
+    def star(cx, cy, r):
+        d.polygon([(cx, cy - r), (cx + r * 0.25, cy - r * 0.25), (cx + r, cy), (cx + r * 0.25, cy + r * 0.25), (cx, cy + r), (cx - r * 0.25, cy + r * 0.25), (cx - r, cy), (cx - r * 0.25, cy - r * 0.25)], fill=(255, 255, 255, 250))
+    star(N * 0.45, N * 0.52, N * 0.26); star(N * 0.72, N * 0.28, N * 0.11)
+    return finish(im, n)
+
+
+def icon_tips(n):
+    im, N = squircle(n, "#FDE047", "#EAB308"); d = ImageDraw.Draw(im)
+    d.ellipse([N * 0.3, N * 0.18, N * 0.7, N * 0.58], fill=(255, 255, 255, 250))
+    d.rounded_rectangle([N * 0.4, N * 0.56, N * 0.6, N * 0.74], radius=N * 0.03, fill=(255, 255, 255, 250))
+    d.line([(N * 0.42, N * 0.79), (N * 0.58, N * 0.79)], fill=(255, 255, 255, 250), width=max(2, int(N * 0.04)))
+    return finish(im, n)
+
+
+def icon_sol(n):
+    im, N = squircle(n, "#22C55E", "#14532D"); d = ImageDraw.Draw(im)
+    d.rounded_rectangle([N * 0.26, N * 0.18, N * 0.7, N * 0.8], radius=N * 0.06, fill=(255, 255, 255, 250))
+    d.text((N * 0.48, N * 0.5), "A", font=ImageFont.truetype(SANSB, int(N * 0.32)), fill=(17, 17, 17, 255), anchor="mm")
+    d.ellipse([N * 0.56, N * 0.24, N * 0.66, N * 0.34], fill=(220, 38, 38, 255))
+    return finish(im, n)
+
+
+def icon_chess(n):
+    im, N = squircle(n, "#E7D7B8", "#A47C55"); d = ImageDraw.Draw(im)
+    d.ellipse([N * 0.4, N * 0.18, N * 0.6, N * 0.38], fill=(30, 30, 35, 255))
+    d.polygon([(N * 0.44, N * 0.36), (N * 0.56, N * 0.36), (N * 0.64, N * 0.7), (N * 0.36, N * 0.7)], fill=(30, 30, 35, 255))
+    d.rounded_rectangle([N * 0.28, N * 0.68, N * 0.72, N * 0.8], radius=N * 0.03, fill=(30, 30, 35, 255))
+    return finish(im, n)
+
+
+def icon_sudoku(n):
+    im, N = squircle(n, "#F8FAFC", "#CBD5E1"); d = ImageDraw.Draw(im)
+    for k in range(4):
+        w = max(2, int(N * (0.03 if k in (0, 3) else 0.015)))
+        d.line([(N * (0.2 + k * 0.2), N * 0.2), (N * (0.2 + k * 0.2), N * 0.8)], fill=(51, 65, 85, 255), width=w)
+        d.line([(N * 0.2, N * (0.2 + k * 0.2)), (N * 0.8, N * (0.2 + k * 0.2))], fill=(51, 65, 85, 255), width=w)
+    f = ImageFont.truetype(SANSB, int(N * 0.13))
+    for (cx, cy, t) in [(0.3, 0.3, "5"), (0.7, 0.3, "3"), (0.5, 0.5, "7"), (0.3, 0.7, "9"), (0.7, 0.7, "1")]:
+        d.text((N * cx, N * cy), t, font=f, fill=(37, 99, 235, 255), anchor="mm")
+    return finish(im, n)
+
+
+def icon_docs(n):
+    im, N = squircle(n, "#60A5FA", "#1E40AF"); d = ImageDraw.Draw(im)
+    d.rounded_rectangle([N * 0.26, N * 0.16, N * 0.74, N * 0.84], radius=N * 0.04, fill=(255, 255, 255, 250))
+    d.line([(N * 0.34, N * 0.3), (N * 0.62, N * 0.3)], fill=(30, 64, 175, 255), width=max(2, int(N * 0.05)))
+    for i in range(4):
+        y = N * (0.44 + i * 0.1); d.line([(N * 0.34, y), (N * (0.66 if i % 2 == 0 else 0.56), y)], fill=(100, 116, 139, 255), width=max(1, int(N * 0.025)))
+    return finish(im, n)
+
+
+def icon_slides(n):
+    im, N = squircle(n, "#FB923C", "#C2410C"); d = ImageDraw.Draw(im)
+    d.rounded_rectangle([N * 0.16, N * 0.26, N * 0.84, N * 0.66], radius=N * 0.04, fill=(255, 255, 255, 250))
+    d.rectangle([N * 0.24, N * 0.34, N * 0.5, N * 0.4], fill=(194, 65, 12, 255))
+    d.pieslice([N * 0.54, N * 0.36, N * 0.76, N * 0.58], 0, 270, fill=(251, 146, 60, 255))
+    d.line([(N * 0.5, N * 0.66), (N * 0.5, N * 0.78)], fill=(255, 255, 255, 250), width=max(2, int(N * 0.04)))
+    return finish(im, n)
+
+
 # order must match the app list in src/desktop.c
 ICONS = [("FILES", icon_files), ("TERM", icon_terminal), ("EDIT", icon_editor), ("CALC", icon_calc), ("PAINT", icon_paint),
          ("CLOCK", icon_clock), ("CAL", icon_calendar), ("TASK", icon_system), ("SET", icon_settings), ("STORE", icon_store),
          ("ABOUT", icon_about), ("SNAKE", icon_snake), ("MINES", icon_mines), ("PIANO", icon_piano), ("PHOTOS", icon_photos),
-         ("G2048", icon_2048), ("TTT", icon_ttt), ("MUSIC", icon_music), ("NOTES", icon_notes), ("PRIV", icon_privacy), ("BROWSER", icon_browser)]
+         ("G2048", icon_2048), ("TTT", icon_ttt), ("MUSIC", icon_music), ("NOTES", icon_notes), ("PRIV", icon_privacy), ("BROWSER", icon_browser),
+         ("TODO", icon_todo), ("SHEETS", icon_sheets), ("ASSIST", icon_assist), ("TIPS", icon_tips), ("SOL", icon_sol),
+         ("CHESS", icon_chess), ("SUDOKU", icon_sudoku), ("DOCS", icon_docs), ("SLIDES", icon_slides)]
 NI = len(ICONS)
 for nm, fn in ICONS:
     img(nm + "_S", fn(50)); img(nm + "_L", fn(72)); img(nm + "_T", fn(22))
