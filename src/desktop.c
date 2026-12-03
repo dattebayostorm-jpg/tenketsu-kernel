@@ -208,7 +208,7 @@ static void fs_init(void) {
 }
 
 /* ================================================================== apps */
-enum { A_FILES, A_TERM, A_EDIT, A_CALC, A_PAINT, A_CLOCK, A_CAL, A_TASK, A_SET, A_STORE, A_ABOUT, A_SNAKE, A_MINES, A_PIANO, A_PHOTOS, A_2048, A_TTT, A_MUSIC, A_NOTES, A_PRIV, A_BROWSER, A_TODO, A_SHEETS, A_ASSIST, A_TIPS, A_SOL, A_CHESS, A_SUDOKU, NAPP };
+enum { A_FILES, A_TERM, A_EDIT, A_CALC, A_PAINT, A_CLOCK, A_CAL, A_TASK, A_SET, A_STORE, A_ABOUT, A_SNAKE, A_MINES, A_PIANO, A_PHOTOS, A_2048, A_TTT, A_MUSIC, A_NOTES, A_PRIV, A_BROWSER, A_TODO, A_SHEETS, A_ASSIST, A_TIPS, A_SOL, A_CHESS, A_SUDOKU, A_DOCS, A_SLIDES, NAPP };
 typedef struct { const char *name, *cmd, *desc; int cw, ch, store; } AppInfo;
 static const AppInfo AI[NAPP] = {
     { "Files", "files", "Browse and manage your files", 560, 400, 0 },
@@ -220,7 +220,7 @@ static const AppInfo AI[NAPP] = {
     { "Calendar", "calendar", "Month view of your calendar", 420, 360, 0 },
     { "Task Manager", "tasks", "Running apps and performance", 480, 400, 0 },
     { "Settings", "settings", "Accent colour, wallpaper, dock", 540, 410, 0 },
-    { "App Store", "store", "Get more apps for Tenketsu OS", 640, 450, 0 },
+    { "App Store", "store", "Get more apps for Tenketsu OS", 660, 560, 0 },
     { "About", "about", "About Tenketsu OS", 440, 400, 0 },
     { "Snake", "snake", "Classic Snake - with an AI autopilot", 456, 344, 1 },
     { "Minesweeper", "mines", "Clear the field without a boom", 336, 372, 1 },
@@ -239,6 +239,8 @@ static const AppInfo AI[NAPP] = {
     { "Solitaire", "solitaire", "The classic card game", 640, 470, 1 },
     { "Chess", "chess", "Play chess against the computer", 520, 470, 1 },
     { "Sudoku", "sudoku", "Number puzzles, three levels", 420, 480, 1 },
+    { "Tenketsu Docs", "docs", "Write documents - Tenketsu Office", 700, 500, 0 },
+    { "Tenketsu Slides", "slides", "Make presentations - Tenketsu Office", 760, 520, 0 },
 };
 typedef struct { int x, y, w, h, open, min, inst; } Win;
 static Win W[NAPP];
@@ -251,6 +253,7 @@ static int top_app(void) { for (int i = NZ - 1; i >= 0; i--) if (!W[Z[i]].min) r
 #include "browser.c"
 #include "apps4.c"
 #include "apps5.c"
+#include "apps6.c"
 
 /* ---------------------------------------------------------------- Terminal */
 #define TCOLS 74
@@ -662,26 +665,26 @@ static void set_mouse(int lx, int ly, int kind, int w) {
 
 /* ---------------------------------------------------------------- App Store */
 static int inst_app = -1; static uint32_t inst_t;
+#define SCOLS 3
+static void store_card(int k, int w, int *cx, int *cy, int *cw) { *cw = (w - 44) / SCOLS; *cx = 12 + (k % SCOLS) * (*cw + 10); *cy = 86 + (k / SCOLS) * 120; }
 static void store_draw(int x, int y, int w, int h) {
     (void)h;
-    rrect(x + 12, y + 8, w - 24, 70, 14, 0x000000, 0);
-    shade(x + 12, y + 8, w - 24, 70, ACC, 40);
-    ftext(x + 28, y + 16, "App Store", C_TXT, &F_TITLE);
-    ftext(x + 28, y + 48, "Apps made for Tenketsu OS. Free, offline, instant.", C_DIM, &F_UI);
+    shade(x + 12, y + 8, w - 24, 66, ACC, 40);
+    ftext(x + 28, y + 14, "App Store", C_TXT, &F_TITLE);
+    ftext(x + 28, y + 46, "Apps made for Tenketsu OS. Free, offline, instant.", C_DIM, &F_UI);
     int k = 0;
     for (int a = 0; a < NAPP; a++) if (AI[a].store) {
-        int cx = x + 12 + (k % 2) * ((w - 34) / 2 + 10), cy = y + 90 + (k / 2) * 150, cw = (w - 34) / 2;
-        rrect(cx, cy, cw, 140, 16, C_PANEL, 235); rstroke(cx, cy, cw, 140, 16, 0xFFFFFF, 25);
-        blit(ICON_L[a], cx + 14, cy + 14, 255);
-        ftext(cx + 98, cy + 18, AI[a].name, C_TXT, &F_UIB);
-        ftext(cx + 98, cy + 40, "Tenketsu Systems", C_FAINT, &F_SM);
-        ftext(cx + 14, cy + 96, AI[a].desc, C_DIM, &F_SM);
+        int cx, cy, cw; store_card(k, w, &cx, &cy, &cw); cx += x; cy += y;
+        rrect(cx, cy, cw, 110, 14, C_PANEL, 235); rstroke(cx, cy, cw, 110, 14, 0xFFFFFF, 25);
+        blit(ICON_S[a], cx + 12, cy + 12, 255);
+        ftext(cx + 72, cy + 16, AI[a].name, C_TXT, &F_UIB);
+        ftext(cx + 72, cy + 38, "Tenketsu Systems", C_FAINT, &F_SM);
         if (inst_app == a) {
             uint32_t p = (ticks - inst_t) * 100 / 150; if (p > 100) p = 100;
-            rrect(cx + 98, cy + 62, cw - 112, 8, 4, 0x334155, 255); rrect(cx + 98, cy + 62, (int)((uint32_t)(cw - 112) * p / 100), 8, 4, ACC, 255);
-            ftext(cx + 98, cy + 74, "Installing...", C_DIM, &F_SM);
-        } else if (W[a].inst) { button(cx + 98, cy + 58, 74, 28, "Open", 1); button(cx + 180, cy + 58, 84, 28, "Remove", 0); }
-        else button(cx + 98, cy + 58, 74, 28, "Get", 1);
+            rrect(cx + 12, cy + 82, cw - 24, 8, 4, 0x334155, 255); rrect(cx + 12, cy + 82, (int)((uint32_t)(cw - 24) * p / 100), 8, 4, ACC, 255);
+            ftext(cx + 12, cy + 64, "Installing...", C_DIM, &F_SM);
+        } else if (W[a].inst) { button(cx + 12, cy + 74, 64, 26, "Open", 1); button(cx + 82, cy + 74, 76, 26, "Remove", 0); }
+        else button(cx + 12, cy + 74, 64, 26, "Get", 1);
         k++;
     }
 }
@@ -690,9 +693,9 @@ static void store_mouse(int lx, int ly, int kind, int w) {
     if (kind != 1 || inst_app >= 0) return;
     int k = 0;
     for (int a = 0; a < NAPP; a++) if (AI[a].store) {
-        int cx = 12 + (k % 2) * ((w - 34) / 2 + 10), cy = 90 + (k / 2) * 150;
-        if (W[a].inst) { if (inr(lx, ly, cx + 98, cy + 58, 74, 28)) { open_app(a); return; } if (inr(lx, ly, cx + 180, cy + 58, 84, 28)) { close_app(a); W[a].inst = 0; return; } }
-        else if (inr(lx, ly, cx + 98, cy + 58, 74, 28)) { inst_app = a; inst_t = ticks; return; }
+        int cx, cy, cw; store_card(k, w, &cx, &cy, &cw);
+        if (W[a].inst) { if (inr(lx, ly, cx + 12, cy + 74, 64, 26)) { open_app(a); return; } if (inr(lx, ly, cx + 82, cy + 74, 76, 26)) { close_app(a); W[a].inst = 0; return; } }
+        else if (inr(lx, ly, cx + 12, cy + 74, 64, 26)) { inst_app = a; inst_t = ticks; return; }
         k++;
     }
 }
@@ -717,7 +720,7 @@ static void app_open_cb(int a) {
     case A_CALC: calc_open(); break; case A_PAINT: paint_open(); break; case A_SNAKE: snake_open(); break;
     case A_CLOCK: clock_open(); break; case A_CAL: cal_open(); break; case A_MINES: mines_open(); break;
     case A_PIANO: piano_open(); break; case A_PHOTOS: photos_open(); break;
-    case A_2048: g2048_open(); break; case A_TTT: ttt_open(); break; case A_MUSIC: music_open(); break; case A_NOTES: notes_open(); break; case A_PRIV: privacy_open(); break; case A_BROWSER: browser_open(); break; case A_TODO: todo_open(); break; case A_SHEETS: sheets_open(); break; case A_ASSIST: assist_open(); break; case A_TIPS: tips_open(); break; case A_SOL: sol_open(); break; case A_CHESS: chess_open(); break; case A_SUDOKU: sudoku_open(); break; default: break;
+    case A_2048: g2048_open(); break; case A_TTT: ttt_open(); break; case A_MUSIC: music_open(); break; case A_NOTES: notes_open(); break; case A_PRIV: privacy_open(); break; case A_BROWSER: browser_open(); break; case A_TODO: todo_open(); break; case A_SHEETS: sheets_open(); break; case A_ASSIST: assist_open(); break; case A_TIPS: tips_open(); break; case A_SOL: sol_open(); break; case A_CHESS: chess_open(); break; case A_SUDOKU: sudoku_open(); break; case A_DOCS: docs_open(); break; case A_SLIDES: slides_open(); break; default: break;
     }
 }
 static void app_draw(int a, int x, int y, int w, int h) {
@@ -728,7 +731,7 @@ static void app_draw(int a, int x, int y, int w, int h) {
     case A_ABOUT: about_draw(x, y, w, h); break;
     case A_CLOCK: clock_draw(x, y, w, h); break; case A_CAL: cal_draw(x, y, w, h); break; case A_MINES: mines_draw(x, y, w, h); break;
     case A_PIANO: piano_draw(x, y, w, h); break; case A_PHOTOS: photos_draw(x, y, w, h); break;
-    case A_2048: g2048_draw(x, y, w, h); break; case A_TTT: ttt_draw(x, y, w, h); break; case A_MUSIC: music_draw(x, y, w, h); break; case A_NOTES: notes_draw(x, y, w, h); break; case A_PRIV: privacy_draw(x, y, w, h); break; case A_BROWSER: browser_draw(x, y, w, h); break; case A_TODO: todo_draw(x, y, w, h); break; case A_SHEETS: sheets_draw(x, y, w, h); break; case A_ASSIST: assist_draw(x, y, w, h); break; case A_TIPS: tips_draw(x, y, w, h); break; case A_SOL: sol_draw(x, y, w, h); break; case A_CHESS: chess_draw(x, y, w, h); break; case A_SUDOKU: sudoku_draw(x, y, w, h); break; default: break;
+    case A_2048: g2048_draw(x, y, w, h); break; case A_TTT: ttt_draw(x, y, w, h); break; case A_MUSIC: music_draw(x, y, w, h); break; case A_NOTES: notes_draw(x, y, w, h); break; case A_PRIV: privacy_draw(x, y, w, h); break; case A_BROWSER: browser_draw(x, y, w, h); break; case A_TODO: todo_draw(x, y, w, h); break; case A_SHEETS: sheets_draw(x, y, w, h); break; case A_ASSIST: assist_draw(x, y, w, h); break; case A_TIPS: tips_draw(x, y, w, h); break; case A_SOL: sol_draw(x, y, w, h); break; case A_CHESS: chess_draw(x, y, w, h); break; case A_SUDOKU: sudoku_draw(x, y, w, h); break; case A_DOCS: docs_draw(x, y, w, h); break; case A_SLIDES: slides_draw(x, y, w, h); break; default: break;
     }
 }
 static void app_mouse(int a, int lx, int ly, int kind, int w, int h) {
@@ -738,7 +741,7 @@ static void app_mouse(int a, int lx, int ly, int kind, int w, int h) {
     case A_TASK: task_mouse(lx, ly, kind, w); break; case A_SET: set_mouse(lx, ly, kind, w); break; case A_STORE: store_mouse(lx, ly, kind, w); break;
     case A_CLOCK: clock_mouse(lx, ly, kind); break; case A_CAL: cal_mouse(lx, ly, kind); break; case A_MINES: mines_mouse(lx, ly, kind); break;
     case A_PIANO: piano_mouse(lx, ly, kind); break; case A_PHOTOS: photos_mouse(lx, ly, kind); break;
-    case A_2048: g2048_mouse(lx, ly, kind); break; case A_TTT: ttt_mouse(lx, ly, kind); break; case A_MUSIC: music_mouse(lx, ly, kind); break; case A_NOTES: notes_mouse(lx, ly, kind); break; case A_PRIV: privacy_mouse(lx, ly, kind); break; case A_BROWSER: browser_mouse(lx, ly, kind, w, h); break; case A_TODO: todo_mouse(lx, ly, kind); break; case A_SHEETS: sheets_mouse(lx, ly, kind); break; case A_ASSIST: assist_mouse(lx, ly, kind); break; case A_TIPS: tips_mouse(lx, ly, kind); break; case A_SOL: sol_mouse(lx, ly, kind); break; case A_CHESS: chess_mouse(lx, ly, kind); break; case A_SUDOKU: sudoku_mouse(lx, ly, kind); break; default: break;
+    case A_2048: g2048_mouse(lx, ly, kind); break; case A_TTT: ttt_mouse(lx, ly, kind); break; case A_MUSIC: music_mouse(lx, ly, kind); break; case A_NOTES: notes_mouse(lx, ly, kind); break; case A_PRIV: privacy_mouse(lx, ly, kind); break; case A_BROWSER: browser_mouse(lx, ly, kind, w, h); break; case A_TODO: todo_mouse(lx, ly, kind); break; case A_SHEETS: sheets_mouse(lx, ly, kind); break; case A_ASSIST: assist_mouse(lx, ly, kind); break; case A_TIPS: tips_mouse(lx, ly, kind); break; case A_SOL: sol_mouse(lx, ly, kind); break; case A_CHESS: chess_mouse(lx, ly, kind); break; case A_SUDOKU: sudoku_mouse(lx, ly, kind); break; case A_DOCS: docs_mouse(lx, ly, kind); break; case A_SLIDES: slides_mouse(lx, ly, kind); break; default: break;
     }
 }
 static void app_key(int a, char c) {
@@ -746,7 +749,7 @@ static void app_key(int a, char c) {
     case A_TERM: term_key(c); break; case A_EDIT: edit_key(c); break; case A_CALC: calc_key(c); break; case A_SNAKE: snake_key(c); break;
     case A_CLOCK: clock_key(c); break; case A_CAL: cal_key(c); break; case A_MINES: mines_key(c); break;
     case A_PIANO: piano_key(c); break; case A_PHOTOS: photos_key(c); break;
-    case A_2048: g2048_key(c); break; case A_TTT: ttt_key(c); break; case A_MUSIC: music_key(c); break; case A_NOTES: notes_key(c); break; case A_PRIV: privacy_key(c); break; case A_BROWSER: browser_key(c); break; case A_TODO: todo_key(c); break; case A_SHEETS: sheets_key(c); break; case A_ASSIST: assist_key(c); break; case A_TIPS: tips_key(c); break; case A_SOL: sol_key(c); break; case A_CHESS: chess_key(c); break; case A_SUDOKU: sudoku_key(c); break; default: break;
+    case A_2048: g2048_key(c); break; case A_TTT: ttt_key(c); break; case A_MUSIC: music_key(c); break; case A_NOTES: notes_key(c); break; case A_PRIV: privacy_key(c); break; case A_BROWSER: browser_key(c); break; case A_TODO: todo_key(c); break; case A_SHEETS: sheets_key(c); break; case A_ASSIST: assist_key(c); break; case A_TIPS: tips_key(c); break; case A_SOL: sol_key(c); break; case A_CHESS: chess_key(c); break; case A_SUDOKU: sudoku_key(c); break; case A_DOCS: docs_key(c); break; case A_SLIDES: slides_key(c); break; default: break;
     }
 }
 static void app_tick(int a) {
@@ -754,7 +757,7 @@ static void app_tick(int a) {
     case A_SNAKE: snake_tick(); break; case A_STORE: store_tick(); break;
     case A_CLOCK: clock_tick(); break; case A_CAL: cal_tick(); break; case A_MINES: mines_tick(); break;
     case A_PIANO: piano_tick(); break; case A_PHOTOS: photos_tick(); break;
-    case A_2048: g2048_tick(); break; case A_TTT: ttt_tick(); break; case A_MUSIC: music_tick(); break; case A_NOTES: notes_tick(); break; case A_PRIV: privacy_tick(); break; case A_TODO: todo_tick(); break; case A_SHEETS: sheets_tick(); break; case A_ASSIST: assist_tick(); break; case A_TIPS: tips_tick(); break; case A_SOL: sol_tick(); break; case A_CHESS: chess_tick(); break; case A_SUDOKU: sudoku_tick(); break; default: break;
+    case A_2048: g2048_tick(); break; case A_TTT: ttt_tick(); break; case A_MUSIC: music_tick(); break; case A_NOTES: notes_tick(); break; case A_PRIV: privacy_tick(); break; case A_TODO: todo_tick(); break; case A_SHEETS: sheets_tick(); break; case A_ASSIST: assist_tick(); break; case A_TIPS: tips_tick(); break; case A_SOL: sol_tick(); break; case A_CHESS: chess_tick(); break; case A_SUDOKU: sudoku_tick(); break; case A_DOCS: docs_tick(); break; case A_SLIDES: slides_tick(); break; default: break;
     }
 }
 
@@ -956,6 +959,7 @@ static void unlock(void) { if (!unlocking && locked) { unlocking = 1; unlock_t =
 static void on_press(int x, int y) {
     if (locked) { unlock(); return; }
     if (launcher) { launcher_click(x, y); return; }
+    if (slides_present && W[A_SLIDES].open) { raise_app(A_SLIDES); app_mouse(A_SLIDES, x - W[A_SLIDES].x - 1, y - W[A_SLIDES].y - TITLEH - 1, 1, W[A_SLIDES].w - 2, W[A_SLIDES].h - TITLEH - 2); return; }
     if (y < TOPH) { if (x < 132) { launcher = 1; lqn = 0; lsel = 0; } return; }
     for (int i = NZ - 1; i >= 0; i--) {
         int a = Z[i]; Win *w = &W[a];
@@ -1090,6 +1094,7 @@ static void desktop(void) {
                 draw_topbar();
                 draw_toast();
                 if (launcher) draw_launcher();
+                if (slides_present && W[A_SLIDES].open) slides_draw_present();
                 if (unlocking) { uint32_t t = ticks - unlock_t; int off = (int)(t * t * FH / 900); if (off < FH) draw_lock(off); }
             }
             blit(&IMG_CURSOR, mx - 1, my - 1, 255);

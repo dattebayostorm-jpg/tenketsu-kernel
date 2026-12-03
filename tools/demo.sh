@@ -54,7 +54,7 @@ sleep 0.4; shot 8-paint
 launch clock; sleep 1; shot 9-clock
 launch calendar; sleep 0.6; shot 10-calendar
 launch store; sleep 0.6; shot 11-store
-click 272 314; sleep 2.0; click 585 314; sleep 2.0; click 272 464; sleep 2.0; click 585 464; sleep 2.0; shot 12-store-installed
+click 171 252; sleep 2.0; click 386 252; sleep 2.0; click 601 252; sleep 2.0; click 171 372; sleep 2.0; shot 12-store-installed
 launch snake; key a; sleep 6; shot 13-snake
 launch mines; sleep 0.5; shot 14-mines
 launch piano; key a; sleep 0.3; key d; sleep 0.3; shot 15-piano
@@ -68,6 +68,21 @@ typ "info.cern.ch"; sleep 4; shot 22-browser-cern
 key down; key down; sleep 0.4
 click 60 15; sleep 0.4; typ browser; sleep 0.5
 typ "india"; sleep 8; shot 23-browser-search
+launch store; sleep 0.5; click 386 372; sleep 2; click 601 372; sleep 2; click 171 492; sleep 2; click 386 492; sleep 2; click 601 492; sleep 2; click 171 612; sleep 2.2; shot 24-store-all
+launch 2048; key left; key up; key right; key down; key left; sleep 0.5; shot 25-2048
+launch tic; sleep 0.5; shot 26-tictactoe
+launch "to do"; typ "Show Tenketsu OS at school"; typ "Finish SWE-bench v3"; shot 27-todo
+launch sheets; typ 120; typ 80; typ "=SUM(A1:A2)"; sleep 0.4; shot 28-sheets
+launch assistant; typ "what is 12 * 34"; typ "who made you"; sleep 0.5; shot 29-assistant
+launch solitaire; sleep 0.5; shot 30-solitaire
+launch chess; sleep 0.5; shot 31-chess
+launch sudoku; sleep 0.5; shot 32-sudoku
+launch docs; typ "My first Tenketsu document"; sleep 0.4; shot 33-docs
+launch slides; sleep 0.5; shot 34-slides
+click 381 144; sleep 1; shot 35-present; key esc; sleep 0.3
+launch music; sleep 0.5; shot 36-music
+launch privacy; sleep 0.5; shot 37-privacy
+launch tips; sleep 0.5; shot 38-tips
 rm -f /tmp/rec; wait $RPID 2>/dev/null
 sleep 1
 T1=$(date +%s.%N)
