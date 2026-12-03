@@ -375,8 +375,12 @@ static void term_open(void) {
     tattr = 1; puts("Tenketsu OS 0.3 Aurora"); tattr = 2; puts("   type help\n\n"); tattr = 0;
     term_prompt();
 }
+static int (*tsh_key_hook)(char);
+static void tsh_line(char *line0);
+static int tsh_meta(const char *l) { for (; *l; l++) if (*l == '|' || *l == '>' || *l == '$') return 1; return 0; }
 static void term_key(char c) {
-    if (c == '\n') { tlin[tlen] = 0; term_newline(); run_cmd(tlin); tlen = 0; term_prompt(); }
+    if (tsh_key_hook && tsh_key_hook(c)) return;
+    if (c == '\n') { tlin[tlen] = 0; term_newline(); if (tsh_meta(tlin)) tsh_line(tlin); else run_cmd(tlin); tlen = 0; term_prompt(); }
     else if (c == '\b') { if (tlen) { tlen--; term_putc('\b'); } }
     else if (c >= ' ' && c < 127 && tlen < 120) { tlin[tlen++] = c; term_putc(c); }
 }
@@ -485,7 +489,7 @@ static void files_draw(int x, int y, int w, int h) {
     button(x + w - 252, y + 12, 76, 28, "New", 1); button(x + w - 170, y + 12, 76, 28, "Open", 0); button(x + w - 88, y + 12, 76, 28, "Delete", 2);
     ftext(lx + 46, y + 56, "Name", C_FAINT, &F_SM); ftr(lx + lw - 12, y + 56, "Size", C_FAINT, &F_SM);
     int row = 0;
-    for (int i = 0; i < NFILE; i++) if (FS[i].used) {
+    for (int i = 0; i < NFILE; i++) if (FS[i].used && FS[i].name[0] != '.') {
         int ry = y + 76 + row * 34;
         if (ry + 34 > y + h - 8) break;
         if (i == fsel) rrect(lx, ry, lw, 32, 8, ACC, 70); else if (inr(mx, my, lx, ry, lw, 32)) rrect(lx, ry, lw, 32, 8, 0xFFFFFF, 18);
@@ -502,7 +506,7 @@ static void files_mouse(int lx, int ly, int kind, int w) {
     if (inr(lx, ly, w - 170, 12, 76, 28)) { if (fsel >= 0) { edit_load(fsel); open_app(A_EDIT); } return; }
     if (inr(lx, ly, w - 88, 12, 76, 28)) { if (fsel >= 0) { FS[fsel].used = 0; fsel = -1; } return; }
     int row = 0;
-    for (int i = 0; i < NFILE; i++) if (FS[i].used) {
+    for (int i = 0; i < NFILE; i++) if (FS[i].used && FS[i].name[0] != '.') {
         if (inr(lx, ly, 174, 76 + row * 34, w - 186, 32)) {
             if (flast_i == i && ticks - flast_t < 45) { edit_load(i); open_app(A_EDIT); }
             fsel = i; flast_i = i; flast_t = ticks; return;
@@ -1124,6 +1128,57 @@ static void launcher_click(int x, int y) {
     if (!inr(x, y, (FW - 520) / 2, 110, 520, 50)) launcher = 0;
 }
 
+/* ================================================================== user account + password (salted, iterated SHA-256) */
+static char acct_name[32] = "Tenketsu"; static uint8_t acct_salt[16], acct_hash[32]; static int acct_has_pw;
+static char pw_buf[64]; static int pw_n; static uint32_t pw_err_t;
+static void pw_derive(const char *pw, const uint8_t salt[16], uint8_t out[32]) {
+    uint8_t b[80]; int L = (int)kstrlen(pw); if (L > 48) L = 48;
+    kmemcpy(b, salt, 16); kmemcpy(b + 16, pw, (uint32_t)L); sha256(b, (uint32_t)(16 + L), out);
+    for (int i = 0; i < 2000; i++) { kmemcpy(b, out, 32); kmemcpy(b + 32, salt, 16); sha256(b, 48, out); }
+}
+static void hexs(const uint8_t *p, int n, char *o) { const char *h = "0123456789abcdef"; for (int i = 0; i < n; i++) { o[i * 2] = h[p[i] >> 4]; o[i * 2 + 1] = h[p[i] & 15]; } o[n * 2] = 0; }
+static void acct_save(void) {
+    char t[200]; scpy(t, acct_name, 200); scat(t, "|");
+    if (acct_has_pw) { char h[80]; hexs(acct_salt, 16, h); scat(t, h); scat(t, "|"); hexs(acct_hash, 32, h); scat(t, h); }
+    fs_put(".account", t);
+}
+static void acct_load(void) {
+    int f = fs_find(".account"); if (f < 0) return;
+    const char *d = FS[f].data; int k = 0;
+    while (*d && *d != '|' && k < 31) acct_name[k++] = *d++; acct_name[k] = 0;
+    if (*d == '|' && kstrlen(d) >= 1 + 32 + 1 + 64) { unhex(d + 1, acct_salt); unhex(d + 34, acct_hash); acct_has_pw = 1; }
+}
+static int acct_check(const char *pw) { uint8_t h[32]; pw_derive(pw, acct_salt, h); return memeq(h, acct_hash, 32); }
+static void acct_set_pw(const char *pw) {
+    if (!pw[0]) { acct_has_pw = 0; acct_save(); return; }
+    rnd_bytes(acct_salt, 16); pw_derive(pw, acct_salt, acct_hash); acct_has_pw = 1; acct_save();
+}
+static int acct_cmd(char *line) {
+    if (kstarts(line, "passwd")) {
+        const char *a = line + 6; while (*a == ' ') a++;
+        char p1[48], p2[48]; int k = 0; while (*a && *a != ' ' && k < 47) p1[k++] = *a++; p1[k] = 0; while (*a == ' ') a++; scpy(p2, a, 48);
+        if (acct_has_pw) {
+            if (!p1[0]) { puts("  usage: passwd OLD NEW   (or passwd OLD -  to remove the password)\n"); return 1; }
+            if (!acct_check(p1)) { puts("  wrong current password\n"); return 1; }
+            if (p2[0] == '-' && !p2[1]) { acct_set_pw(""); puts("  password removed\n"); return 1; }
+            if (!p2[0]) { puts("  usage: passwd OLD NEW\n"); return 1; }
+            acct_set_pw(p2); puts("  password changed (stored as a salted SHA-256 hash, never as text)\n"); return 1;
+        }
+        if (!p1[0]) { puts("  usage: passwd NEW\n"); return 1; }
+        acct_set_pw(p1); puts("  password set - the lock screen will ask for it (Win+L to try)\n"); return 1;
+    }
+    if (kstarts(line, "setname ")) { scpy(acct_name, line + 8, 32); acct_save(); puts("  hello, "); puts(acct_name); putc(10); return 1; }
+    if (kstreq(line, "whoami")) { puts("  "); puts(acct_name); putc(10); return 1; }
+    return 0;
+}
+static void lock_key(char c) {                       /* typing on the lock screen */
+    if (!acct_has_pw) { unlock(); return; }
+    if (c == 10) { pw_buf[pw_n] = 0; if (acct_check(pw_buf)) unlock(); else pw_err_t = ticks ? ticks : 1; pw_n = 0; return; }
+    if (c == 27) { pw_n = 0; return; }
+    if (c == 8) { if (pw_n) pw_n--; return; }
+    if (c >= 32 && c < 127 && pw_n < 60) pw_buf[pw_n++] = c;
+}
+
 static void draw_lock(int off) {
     for (int y = 0; y < FH - off; y++) cpy32(bb + y * FW, blurp + (y + off) * FW, (uint32_t)FW);
     if (off) shade(0, FH - off, FW, off, 0, 0);
@@ -1134,10 +1189,15 @@ static void draw_lock(int off) {
     ftc(FW / 2, dy + 92 + F_BIG.h, d, 0xE2E8F0, &F_MID);
     aadisc(FW / 2, dy + 430, 62, 0xFFFFFF, 40); rstroke(FW / 2 - 62, dy + 368, 124, 124, 62, 0xFFFFFF, 90);
     blit(&IMG_LOGO120, FW / 2 - 66, dy + 364, 255);
-    ftc(FW / 2, dy + 508, "Tenketsu", 0xFFFFFF, &F_TITLE);
+    ftc(FW / 2, dy + 508, acct_name, 0xFFFFFF, &F_TITLE);
     int pw = 300, px = (FW - pw) / 2, py = dy + 556;
     glass(px, py, pw, 40, 20, 0xFFFFFF, 40, 255); rstroke(px, py, pw, 40, 20, 0xFFFFFF, 80);
-    ftc(FW / 2, py + (40 - F_UI.h) / 2, "Click or press any key to unlock", C_TXT, &F_UI);
+    if (acct_has_pw) {
+        int shake = (pw_err_t && ticks - pw_err_t < 30) ? (int)((ticks / 2) % 2 ? 8 : -8) : 0;
+        if (pw_n) { for (int i = 0; i < pw_n && i < 20; i++) aadisc(FW / 2 - pw_n * 7 + 7 + i * 14 + shake, py + 20, 4, 0xFFFFFF, 255); }
+        else ftc(FW / 2 + shake, py + (40 - F_UI.h) / 2, "Type your password and press Enter", C_DIM, &F_UI);
+        if (pw_err_t && ticks - pw_err_t < 200) ftc(FW / 2, py + 50, "Wrong password - try again", 0xFCA5A5, &F_UI);
+    } else ftc(FW / 2, py + (40 - F_UI.h) / 2, "Click or press any key to unlock", C_TXT, &F_UI);
     ftc(FW / 2, dy + FH - 36, "Tenketsu OS - written from scratch", 0xCBD5E1, &F_SM);
     if (!off) fx_lock_particles();
     ux_lock_widgets(off);
@@ -1172,7 +1232,7 @@ static void snap_top(int where) {
     else w->min = 1;
 }
 static void handle_shortcut(int sc) {
-    if (locked) { if (sc == SC_WIN) unlock(); return; }
+    if (locked) { if (sc == SC_WIN && !acct_has_pw) unlock(); return; }
     switch (sc) {
     case SC_WIN: panels_close(); launcher = !launcher; lqn = 0; lsel = 0; break;
     case SC_WIN_D: show_desktop(); break;
@@ -1206,7 +1266,7 @@ static int drag_app = -1, drag_dx, drag_dy, cap_app = -1, prev_l, prev_r;
 static void unlock(void) { if (!unlocking && locked) { unlocking = 1; unlock_t = ticks; } }
 static void on_press(int x, int y) {
     fx_click_ripple(x, y);
-    if (locked) { unlock(); return; }
+    if (locked) { if (!acct_has_pw) unlock(); return; }
     if (x >= FW - 6 && y >= FH - 90) { show_desktop(); return; }          /* show-desktop sliver, bottom-right corner */
     if (ui_power_open) { if (!ui_power_click(x, y)) ui_power_open = 0; return; }
     if (ux_osk_open && ux_osk_click(x, y)) return;
@@ -1273,12 +1333,15 @@ static void on_release(int x, int y) {
     drag_app = -1; cap_app = -1;
 }
 
+#include "tsh.c"
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
+    if (acct_cmd(line)) return 1;
+    if (tsh_extra(line)) return 1;
     if (net_cmd(line)) return 1;
     if (kstreq(line, "disk")) { puts("  "); puts(stor_status); puts("  -  saves: "); putu(stor_saves); putc(10); return 1; }
     if (kstreq(line, "sync")) { puts(stor_save() ? "  saved to disk" : "  no disk"); putc(10); return 1; }
-    if (kstreq(line, "ls")) { for (int i = 0; i < NFILE; i++) if (FS[i].used) { puts("  "); puts(FS[i].name); puts("   "); putu((uint32_t)FS[i].len); puts(" B\n"); } return 1; }
+    if (kstreq(line, "ls")) { for (int i = 0; i < NFILE; i++) if (FS[i].used && FS[i].name[0] != '.') { puts("  "); puts(FS[i].name); puts("   "); putu((uint32_t)FS[i].len); puts(" B\n"); } return 1; }
     if (kstarts(line, "cat ")) { int i = fs_find(line + 4); if (i < 0) { puts("  no such file\n"); return 1; } puts(FS[i].data); if (FS[i].len && FS[i].data[FS[i].len - 1] != '\n') putc('\n'); return 1; }
     if (kstarts(line, "rm ")) { int i = fs_find(line + 3); if (i < 0) puts("  no such file\n"); else { FS[i].used = 0; puts("  removed\n"); } return 1; }
     if (kstarts(line, "touch ")) { fs_create(line + 6); return 1; }
@@ -1329,8 +1392,9 @@ static void desktop(void) {
     for (int a = 0; a < NAPP; a++) W[a].inst = !AI[a].store;
     fs_init();
     stor_init();
+    acct_load();
     { int r = crypto_selftest(); dbg("Tenketsu crypto self-test: "); dbg(r == 31 ? "ALL PASS" : "FAIL"); dbgn("  mask=", (uint32_t)r); }
-    outc = term_putc; clearfn = term_clear; out_width = TCOLS; extra_cmd = term_extra;
+    outc = term_putc; clearfn = term_clear; out_width = TCOLS; extra_cmd = term_extra; tsh_key_hook = tsh_key;
     splash();
     uint32_t last = 0;
     for (;;) {
@@ -1339,7 +1403,7 @@ static void desktop(void) {
         if (night_auto) { int nl = (ch_ >= 19 || ch_ < 6); if (nl != night_last) { night_light = nl; night_last = nl; } }
         while (haskey()) {
             char c = kbuf[ktail++];
-            if (locked) { unlock(); continue; }
+            if (locked) { if (!unlocking) lock_key(c); continue; }
             if (c == 27 && (panels_open() || alttab)) { panels_close(); ux_osk_open = 0; alttab = 0; continue; }
             if (launcher) { launcher_key(c); continue; }
             int a = top_app();

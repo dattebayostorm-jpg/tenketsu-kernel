@@ -101,6 +101,10 @@ rclick 600 400; sleep 0.6; shot 50-context-menu; key esc
 click 990 15; sleep 0.8; shot 51-notifications; key esc
 click 800 15; sleep 0.8; shot 52-quick-settings; key esc
 combo meta_l d; sleep 0.4; combo alt tab; sleep 0.6; shot 53-after-alttab
+launch terminal; typ clear; typ "ls | grep txt | sort"; typ "set name=Tenketsu"; typ "echo hello from $name > hi.txt"; typ "cat hi.txt"; typ "ps"; typ "uname"; shot 57-tsh2
+typ "passwd tenketsu123"; typ "setname Udith"; sleep 0.5; combo meta_l l; sleep 1.2; shot 58-lock-password
+typ "wrongpass"; sleep 0.4; shot 59-wrong-password
+typ "tenketsu123"; sleep 1.5; shot 60-unlocked
 launch disk; sleep 0.5; shot 43-disk
 launch backup; sleep 0.5; shot 44-backup
 launch timer; sleep 0.5; shot 45-timer
