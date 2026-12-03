@@ -529,7 +529,7 @@ static void paint_draw(int x, int y) {
 /* ---- Snake */
 #define GW 26
 #define GH 18
-static int sx[GW * GH], sy[GW * GH], slen, sdir, sndir, fx, fy, alive, score, best;
+static int sx[GW * GH], sy[GW * GH], slen, sdir, sndir, fx, fy, alive, score, best, autop;
 static uint32_t rng = 12345, slast;
 static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
 static void snake_food(void) {
@@ -540,13 +540,47 @@ static void snake_reset(void) {
     for (int i = 0; i < slen; i++) { sx[i] = 8 - i; sy[i] = GH / 2; }
     alive = 1; score = 0; snake_food();
 }
+static int snake_free(int x, int y, int upto) {          /* is this cell inside the board and not snake body? */
+    if (x < 0 || y < 0 || x >= GW || y >= GH) return 0;
+    for (int i = 0; i < upto; i++) if (sx[i] == x && sy[i] == y) return 0;
+    return 1;
+}
+static int snake_room(int x, int y) {                    /* how many free cells can we reach from here (flood fill, capped) */
+    static uint8_t seen[GW * GH]; static int qx[GW * GH], qy[GW * GH];
+    static const int DX[4] = { 0, 0, -1, 1 }, DY[4] = { -1, 1, 0, 0 };
+    for (int i = 0; i < GW * GH; i++) seen[i] = 0;
+    for (int i = 0; i < slen - 1; i++) seen[sy[i] * GW + sx[i]] = 1;
+    int h = 0, t = 0, n = 0; qx[t] = x; qy[t] = y; t++; seen[y * GW + x] = 1;
+    while (h < t && n < 120) {
+        int cx = qx[h], cy = qy[h]; h++; n++;
+        for (int d = 0; d < 4; d++) { int nx = cx + DX[d], ny = cy + DY[d];
+            if (nx >= 0 && ny >= 0 && nx < GW && ny < GH && !seen[ny * GW + nx]) { seen[ny * GW + nx] = 1; qx[t] = nx; qy[t] = ny; t++; } }
+    }
+    return n;
+}
+static void snake_ai(void) {                             /* autopilot: go for the food, never into a wall/body or a dead end */
+    static const int DX[4] = { 0, 0, -1, 1 }, DY[4] = { -1, 1, 0, 0 };
+    int best_d = -1, best_score = -1000000;
+    for (int d = 0; d < 4; d++) {
+        if ((d == 0 && sdir == 1) || (d == 1 && sdir == 0) || (d == 2 && sdir == 3) || (d == 3 && sdir == 2)) continue;
+        int nx = sx[0] + DX[d], ny = sy[0] + DY[d];
+        if (!snake_free(nx, ny, slen - 1)) continue;
+        int room = snake_room(nx, ny);
+        int dist = (nx > fx ? nx - fx : fx - nx) + (ny > fy ? ny - fy : fy - ny);
+        int sc = (room >= slen + 2 ? 1000 : room * 5) - dist * 10;
+        if (sc > best_score) { best_score = sc; best_d = d; }
+    }
+    if (best_d >= 0) sndir = best_d;
+}
 static void snake_key(char c) {
+    if (c == 'a' || c == 'A') { autop = !autop; return; }
     if (!alive) { if (c == ' ' || c == '\n') snake_reset(); return; }
     if (c == K_UP && sdir != 1) sndir = 0; else if (c == K_DOWN && sdir != 0) sndir = 1;
     else if (c == K_LEFT && sdir != 3) sndir = 2; else if (c == K_RIGHT && sdir != 2) sndir = 3;
 }
 static void snake_step(void) {
-    if (!alive) return;
+    if (!alive) { if (autop) snake_reset(); return; }
+    if (autop) snake_ai();
     sdir = sndir;
     int nx = sx[0] + (sdir == 3) - (sdir == 2), ny = sy[0] + (sdir == 1) - (sdir == 0);
     if (nx < 0 || ny < 0 || nx >= GW || ny >= GH) { alive = 0; if (score > best) best = score; return; }
@@ -562,7 +596,8 @@ static void snake_draw(int x, int y) {
     fill(x, y, GW * 16, 28, 0x1C2238);
     text(x + 10, y + 6, "Score", C_DIM, 1); num_str((uint32_t)score, b); text(x + 58, y + 6, b, 0xFFFFFF, 1);
     text(x + 130, y + 6, "Best", C_DIM, 1); num_str((uint32_t)best, b); text(x + 170, y + 6, b, 0xFFFFFF, 1);
-    text(x + GW * 16 - 150, y + 6, "arrow keys", C_DIM, 1);
+    if (autop) { fill(x + GW * 16 - 176, y + 4, 168, 20, 0x2A1F55); text(x + GW * 16 - 168, y + 6, "AI autopilot: ON", C_ACC, 1); }
+    else text(x + GW * 16 - 200, y + 6, "arrows  |  A = AI plays", C_DIM, 1);
     y += 28;
     for (int j = 0; j < GH; j++) for (int i = 0; i < GW; i++) fill(x + i * 16, y + j * 16, 16, 16, ((i + j) & 1) ? 0x0E1426 : 0x111930);
     disc(x + fx * 16 + 8, y + fy * 16 + 8, 6, 0xFF4D6A);

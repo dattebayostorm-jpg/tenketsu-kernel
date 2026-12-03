@@ -50,7 +50,7 @@ click 361 159                                            # red
 home; go 600 300; btn true; go 640 330; go 660 380; go 640 430; go 600 450; go 560 430; go 540 380; go 560 330; go 600 300; btn false
 sleep 0.4; shot 4-paint
 click 52 236; sleep 0.8                                  # Snake
-key down; sleep 1.2; key right; sleep 1.4; key up; sleep 1.2; key right; sleep 1.5; shot 5-snake
+key down; sleep 0.5; key a; sleep 9; shot 5-snake                # A = the AI autopilot plays
 click 52 328; sleep 2.5                                  # System
 drag 700 305 640 200; sleep 1.5; shot 6-system           # drag the window by its title bar
 click 66 748; sleep 0.8; shot 7-menu                     # start menu
