@@ -240,7 +240,7 @@ static int top_app(void) { for (int i = NZ - 1; i >= 0; i--) if (!W[Z[i]].min) r
 static char tbuf[TROWS][TCOLS];
 static uint8_t tatt[TROWS][TCOLS];
 static int tr, tc; static uint8_t tattr;
-static char tline[128]; static int tlen;
+static char tlin[128]; static int tlen;
 static void term_clear(void) { for (int r = 0; r < TROWS; r++) for (int c = 0; c < TCOLS; c++) { tbuf[r][c] = ' '; tatt[r][c] = 0; } tr = tc = 0; }
 static void term_newline(void) {
     tc = 0;
@@ -265,9 +265,9 @@ static void term_open(void) {
     term_prompt();
 }
 static void term_key(char c) {
-    if (c == '\n') { tline[tlen] = 0; term_newline(); run_cmd(tline); tlen = 0; term_prompt(); }
+    if (c == '\n') { tlin[tlen] = 0; term_newline(); run_cmd(tlin); tlen = 0; term_prompt(); }
     else if (c == '\b') { if (tlen) { tlen--; term_putc('\b'); } }
-    else if (c >= ' ' && c < 127 && tlen < 120) { tline[tlen++] = c; term_putc(c); }
+    else if (c >= ' ' && c < 127 && tlen < 120) { tlin[tlen++] = c; term_putc(c); }
 }
 static int mono_w(void) { return F_MONO.g['M' - 32][0]; }
 static void term_draw(int x, int y, int w, int h) {
