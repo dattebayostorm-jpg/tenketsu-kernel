@@ -959,7 +959,7 @@ static void worldclock_tick(void) { }
 #define EMOJI_N 42
 #define EMOJI_BUF 64
 
-static const char *const emoji_items[EMOJI_N] = {
+static const char *const chars_items[EMOJI_N] = {
     ":)", ":(", ":D", ":P", ";)", ":|", ":/", ":O",
     "^_^", "o_o", "-_-", "x_x", ">:(", ":'(", "<3", "</3",
     "(y)", "(n)", "*_*", "$_$", "->", "<-", "=>", "<=",
@@ -968,19 +968,19 @@ static const char *const emoji_items[EMOJI_N] = {
     "+-", "..."
 };
 /* a few box-drawing as extra shown in a strip — include in grid via string literals */
-static const char *const emoji_box[6] = {
+static const char *const chars_box[6] = {
     "+", "-", "|", "=", "[", "]"
 };
 
-static char emoji_buf[EMOJI_BUF];
-static int emoji_len;
+static char chars_buf[EMOJI_BUF];
+static int chars_len;
 
-static void emoji_open(void) {
-    emoji_buf[0] = 0;
-    emoji_len = 0;
+static void chars_open(void) {
+    chars_buf[0] = 0;
+    chars_len = 0;
 }
 
-static void emoji_draw(int x, int y, int w, int h) {
+static void chars_draw(int x, int y, int w, int h) {
     int pad = 14;
     int i, cols = 7, cw, ch, bx, by;
     int grid_top = 86;
@@ -988,7 +988,7 @@ static void emoji_draw(int x, int y, int w, int h) {
     (void)h;
     rrect(x + pad, y + 10, w - 2 * pad - 80, 56, 12, C_PANEL, 230);
     ftext(x + pad + 12, y + 18, "Copied", C_DIM, &F_SM);
-    ftext(x + pad + 12, y + 38, emoji_buf[0] ? emoji_buf : "(click a character)", emoji_buf[0] ? C_TXT : C_FAINT, &F_UI);
+    ftext(x + pad + 12, y + 38, chars_buf[0] ? chars_buf : "(click a character)", chars_buf[0] ? C_TXT : C_FAINT, &F_UI);
     button(x + w - pad - 72, y + 24, 72, 28, "Clear", 0);
 
     ftext(x + pad, y + 72, "Faces & symbols", C_DIM, &F_SM);
@@ -999,7 +999,7 @@ static void emoji_draw(int x, int y, int w, int h) {
         bx = x + pad + (i % cols) * (cw + 6);
         by = y + grid_top + (i / cols) * (ch + 6);
         rrect(bx, by, cw, ch, 8, C_PANEL, inr(mx, my, bx, by, cw, ch) ? 255 : 220);
-        ftc(bx + cw / 2, by + (ch - F_UI.h) / 2, emoji_items[i], C_TXT, &F_UI);
+        ftc(bx + cw / 2, by + (ch - F_UI.h) / 2, chars_items[i], C_TXT, &F_UI);
     }
 
     {
@@ -1009,27 +1009,27 @@ static void emoji_draw(int x, int y, int w, int h) {
             bx = x + pad + i * (cw + 6);
             by = by0 + 20;
             rrect(bx, by, cw, ch, 8, C_PANEL, 220);
-            ftc(bx + cw / 2, by + (ch - F_UI.h) / 2, emoji_box[i], C_TXT, &F_UI);
+            ftc(bx + cw / 2, by + (ch - F_UI.h) / 2, chars_box[i], C_TXT, &F_UI);
         }
     }
 }
 
-static void emoji_append(const char *s) {
+static void chars_append(const char *s) {
     int i = 0;
-    while (s[i] && emoji_len < EMOJI_BUF - 1) {
-        emoji_buf[emoji_len++] = s[i++];
+    while (s[i] && chars_len < EMOJI_BUF - 1) {
+        chars_buf[chars_len++] = s[i++];
     }
-    emoji_buf[emoji_len] = 0;
+    chars_buf[chars_len] = 0;
 }
 
-static void emoji_mouse(int lx, int ly, int kind) {
+static void chars_mouse(int lx, int ly, int kind) {
     int pad = 14, w = 480, cols = 7, cw, ch, i, bx, by;
     int grid_top = 86;
     if (kind != 1) return;
 
     if (inr(lx, ly, w - pad - 72, 24, 72, 28)) {
-        emoji_buf[0] = 0;
-        emoji_len = 0;
+        chars_buf[0] = 0;
+        chars_len = 0;
         return;
     }
 
@@ -1039,7 +1039,7 @@ static void emoji_mouse(int lx, int ly, int kind) {
         bx = pad + (i % cols) * (cw + 6);
         by = grid_top + (i / cols) * (ch + 6);
         if (inr(lx, ly, bx, by, cw, ch)) {
-            emoji_append(emoji_items[i]);
+            chars_append(chars_items[i]);
             return;
         }
     }
@@ -1049,24 +1049,24 @@ static void emoji_mouse(int lx, int ly, int kind) {
             bx = pad + i * (cw + 6);
             by = by0 + 20;
             if (inr(lx, ly, bx, by, cw, ch)) {
-                emoji_append(emoji_box[i]);
+                chars_append(chars_box[i]);
                 return;
             }
         }
     }
 }
 
-static void emoji_key(char c) {
-    if (c == '\b' && emoji_len > 0) {
-        emoji_len--;
-        emoji_buf[emoji_len] = 0;
+static void chars_key(char c) {
+    if (c == '\b' && chars_len > 0) {
+        chars_len--;
+        chars_buf[chars_len] = 0;
     } else if (c == 27) {
-        emoji_buf[0] = 0;
-        emoji_len = 0;
+        chars_buf[0] = 0;
+        chars_len = 0;
     }
 }
 
-static void emoji_tick(void) { }
+static void chars_tick(void) { }
 
 /* ================================================================== reader */
 #define READER_MAXFILES 32

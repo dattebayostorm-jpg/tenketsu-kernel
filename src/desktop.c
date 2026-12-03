@@ -326,7 +326,7 @@ static const ExtApp EXT_EXTRA[] = {
     { "Converter", "convert", "Length, weight, temperature, data", 440, 420, 0, 0x34D399, 0x065F46, "<>", convert_open, convert_draw, convert_mouse, convert_key, convert_tick },
     { "Scientific", "scientific", "Scientific calculator", 360, 500, 0, 0xFB923C, 0x9A3412, "fx", calcsci_open, calcsci_draw, calcsci_mouse, calcsci_key, calcsci_tick },
     { "World Clock", "worldclock", "Time around the world", 520, 400, 0, 0x1F2937, 0x030712, "24", worldclock_open, worldclock_draw, worldclock_mouse, worldclock_key, worldclock_tick },
-    { "Characters", "characters", "Symbols and text faces", 480, 420, 0, 0xF472B6, 0x9D174D, ":)", emoji_open, emoji_draw, emoji_mouse, emoji_key, emoji_tick },
+    { "Characters", "characters", "Symbols and text faces", 480, 420, 0, 0xF472B6, 0x9D174D, ":)", chars_open, chars_draw, chars_mouse, chars_key, chars_tick },
     { "Reader", "reader", "Read your documents", 600, 460, 0, 0xE2E8F0, 0x64748B, "Aa", reader_open, reader_draw, reader_mouse, reader_key, reader_tick },
     { "Wikipedia", "wikipedia", "Read Wikipedia articles", 640, 480, 0, 0xF8FAFC, 0x94A3B8, "W", wiki_open, wiki_draw, wiki_mouse, wiki_key, wiki_tick },
     { "Search", "search", "Search the web", 640, 480, 0, 0x22D3EE, 0x4F46E5, "?", search_open, search_draw, search_mouse, search_key, search_tick },
@@ -939,6 +939,9 @@ static char clip_hist[8][128]; static int clip_n;
 static char notif_title[16][48], notif_text[16][96]; static uint32_t notif_t[16]; static int notif_n;
 static int startup_apps[8]; static int n_startup;
 static void launcher_key(char c);
+static void unlock(void);
+static void ux_lock_widgets(int off_y);
+static int shk_dir, shk_n, shk_lastx; static uint32_t shk_t;
 static void emoji_draw(int idx, int x, int y, int size) { if (idx >= 0 && idx < NEMOJI_) emo_blit(idx, x, y, size); }
 static void clip_set(const char *s) {
     for (int i = 7; i > 0; i--) scpy(clip_hist[i], clip_hist[i - 1], 128);
@@ -1241,7 +1244,6 @@ static void on_right(int x, int y) {
     }
     if (y > TOPH && dock_hit(x, y) == -2) ui_ctx_show(x, y);
 }
-static int shk_dir, shk_n, shk_lastx; static uint32_t shk_t;
 static void on_drag(int x, int y) {
     if (drag_app >= 0) {
         int dx = x - shk_lastx;
