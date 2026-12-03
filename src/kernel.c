@@ -70,7 +70,11 @@ static void center(const char *s, uint8_t fg) { uint8_t old = color; set_color(f
 /* ------------------------------------------------------------------ GDT: flat 4 GB code + data segments */
 struct gdt_entry { uint16_t lim; uint16_t base_lo; uint8_t base_mid; uint8_t access; uint8_t gran; uint8_t base_hi; } __attribute__((packed));
 struct gdt_ptr { uint16_t limit; uint32_t base; } __attribute__((packed));
-static struct gdt_entry gdt[3];
+static struct gdt_entry gdt[6];
+struct tss_t { uint32_t prev, esp0, ss0, esp1, ss1, esp2, ss2, cr3, eip, eflags, eax, ecx, edx, ebx, esp, ebp, esi, edi, es, cs, ss, ds, fs, gs, ldt; uint16_t trap, iomap; } __attribute__((packed));
+static struct tss_t tss;
+static uint8_t kstack_irq[32768] __attribute__((aligned(16)));   /* kernel stack used when user programs are interrupted */
+extern void tss_flush(void);
 static struct gdt_ptr gp;
 extern void gdt_flush(uint32_t);
 static void gdt_set(int i, uint32_t base, uint32_t lim, uint8_t access, uint8_t gran) {
@@ -82,7 +86,13 @@ static void gdt_init(void) {
     gdt_set(0, 0, 0, 0, 0);
     gdt_set(1, 0, 0xFFFFFFFF, 0x9A, 0xCF);   /* kernel code */
     gdt_set(2, 0, 0xFFFFFFFF, 0x92, 0xCF);   /* kernel data */
+    gdt_set(3, 0, 0xFFFFFFFF, 0xFA, 0xCF);   /* user code (ring 3) */
+    gdt_set(4, 0, 0xFFFFFFFF, 0xF2, 0xCF);   /* user data (ring 3) */
+    for (uint32_t i = 0; i < sizeof(tss); i++) ((uint8_t *)&tss)[i] = 0;
+    tss.ss0 = 0x10; tss.esp0 = (uint32_t)(kstack_irq + sizeof(kstack_irq)); tss.iomap = sizeof(tss);
+    gdt_set(5, (uint32_t)&tss, sizeof(tss) - 1, 0x89, 0x00);   /* task state segment */
     gdt_flush((uint32_t)&gp);
+    tss_flush();
 }
 
 /* ------------------------------------------------------------------ IDT + PIC + interrupt dispatch */
@@ -94,7 +104,7 @@ extern void idt_load(uint32_t);
 struct regs { uint32_t edi, esi, ebp, esp, ebx, edx, ecx, eax, int_no, err; };
 
 #define ISRS X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) \
-             X(32) X(33) X(34) X(35) X(36) X(37) X(38) X(39) X(40) X(41) X(42) X(43) X(44) X(45) X(46) X(47)
+             X(32) X(33) X(34) X(35) X(36) X(37) X(38) X(39) X(40) X(41) X(42) X(43) X(44) X(45) X(46) X(47) X(128)
 #define X(n) extern void isr##n(void);
 ISRS
 #undef X
@@ -115,6 +125,7 @@ static void idt_init(void) {
 #define X(n) idt_set(n, (uint32_t)isr##n);
     ISRS
 #undef X
+    idt[128].flags = 0xEE;                  /* int 0x80 may be called from user mode (DPL 3) */
     pic_remap();
     idt_load((uint32_t)&ip);
 }
@@ -257,7 +268,9 @@ static const char *EXC[] = { "Divide by zero", "Debug", "NMI", "Breakpoint", "Ov
     "FPU error", "Alignment check", "Machine check", "SIMD error" };
 static int gfx_on;
 static void panic_screen(const char *msg, uint32_t err);
+static void syscall_handler(struct regs *r);
 void isr_handler(struct regs *r) {
+    if (r->int_no == 128) { syscall_handler(r); return; }
     if (r->int_no < 32) { panic_screen(r->int_no < 20 ? EXC[r->int_no] : "exception", r->err); for (;;) __asm__ volatile("cli; hlt"); }
     if (r->int_no == 32) ticks++;
     else if (r->int_no == 33) kb_irq();

@@ -1,0 +1,106 @@
+/*
+ * Linux compatibility, milestone 1 - written from scratch.
+ * Runs real i386 Linux ELF executables in user mode (ring 3) and answers their Linux system calls (int 0x80).
+ * Supported now: exit, exit_group, read, write, writev, getpid, getuid, brk, uname, time, nanosleep, ioctl,
+ * set_thread_area, set_tid_address. Unknown calls return -ENOSYS (and are logged).
+ * No paging yet: programs run at their linked address in the free memory above the kernel heap.
+ */
+uint32_t user_saved_esp;                       /* used by user_run/user_return in isr.s */
+extern int user_run(uint32_t entry, uint32_t stack);
+extern void user_return(int code);
+extern const uint8_t _binary_hello_start[], _binary_hello_end[], _binary_primes_start[], _binary_primes_end[],
+    _binary_countdown_start[], _binary_countdown_end[];
+typedef struct { const char *name, *desc; const uint8_t *start, *end; } LinBin;
+static const LinBin LBIN[] = {
+    { "hello", "hello world + uname, getpid, brk, time", _binary_hello_start, _binary_hello_end },
+    { "primes", "the first 50 primes (pure computation + write)", _binary_primes_start, _binary_primes_end },
+    { "countdown", "nanosleep between lines", _binary_countdown_start, _binary_countdown_end },
+};
+#define NLBIN 3
+static uint32_t lin_brk0, lin_brk, lin_runs, lin_unknown;
+static char lin_err[80];
+
+static int unix_time(void) {
+    int h, m, s, d, mo, y; rtc_read(&h, &m, &s, &d, &mo, &y);
+    static const int cum[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    int days = (y - 1970) * 365 + (y - 1969) / 4 + cum[(mo - 1) % 12] + d - 1;
+    if (mo > 2 && y % 4 == 0) days++;
+    return days * 86400 + h * 3600 + m * 60 + s - 19800;   /* RTC is local time (IST, UTC+5:30) */
+}
+static void syscall_handler(struct regs *r) {
+    int n = (int)r->eax; uint32_t a = r->ebx, b = r->ecx, c = r->edx; int ret = -38;   /* -ENOSYS */
+    switch (n) {
+    case 1: case 252: user_return((int)a); break;                              /* exit, exit_group */
+    case 3: ret = 0; break;                                                    /* read: end of input */
+    case 4: if (a == 1 || a == 2) { const char *p = (const char *)b; for (uint32_t i = 0; i < c; i++) putc(p[i]); ret = (int)c; } else ret = -9; break;
+    case 146: if (a == 1 || a == 2) { const uint32_t *iov = (const uint32_t *)b; ret = 0; for (uint32_t i = 0; i < c; i++) { const char *p = (const char *)iov[i * 2]; for (uint32_t k = 0; k < iov[i * 2 + 1]; k++) putc(p[k]); ret += (int)iov[i * 2 + 1]; } } else ret = -9; break;
+    case 20: ret = 1000 + (int)lin_runs; break;                                /* getpid */
+    case 24: case 47: case 49: case 50: ret = 1000; break;                     /* getuid/getgid/geteuid/getegid */
+    case 45: if (a >= lin_brk0 && a < lin_brk0 + 32 * 1024 * 1024) { for (uint32_t p = lin_brk; p < a; p++) *(volatile uint8_t *)p = 0; lin_brk = a; } ret = (int)lin_brk; break;
+    case 122: {                                                                /* uname */
+        char *u = (char *)a; for (int i = 0; i < 65 * 6; i++) u[i] = 0;
+        scpy(u, "Tenketsu", 65); scpy(u + 65, "tenketsu", 65); scpy(u + 130, "0.3-linux-abi", 65);
+        scpy(u + 195, "Tenketsu OS (from scratch)", 65); scpy(u + 260, "i686", 65); ret = 0; break; }
+    case 13: ret = unix_time(); if (a) *(int *)a = ret; break;                 /* time */
+    case 162: {                                                                /* nanosleep */
+        const int *ts = (const int *)a; uint32_t t = (uint32_t)(ts[0] * 100 + ts[1] / 10000000), t0 = ticks;
+        __asm__ volatile("sti"); while (ticks - t0 < t) __asm__ volatile("hlt"); __asm__ volatile("cli"); ret = 0; break; }
+    case 54: ret = -25; break;                                                 /* ioctl: not a terminal device */
+    case 243: case 258: ret = 0; break;                                        /* set_thread_area, set_tid_address */
+    default: lin_unknown++; dbgn("linux: unknown system call ", (uint32_t)n); break;
+    }
+    r->eax = (uint32_t)ret;
+}
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+static int linux_exec(const uint8_t *img, uint32_t size, const char *argv0) {
+    lin_err[0] = 0;
+    if (size < 52 || img[0] != 0x7F || img[1] != 'E' || img[2] != 'L' || img[3] != 'F') { scpy(lin_err, "not an ELF file", 80); return -1; }
+    if (img[4] != 1 || (img[18] | (img[19] << 8)) != 3) { scpy(lin_err, "not a 32-bit x86 (i386) program", 80); return -1; }
+    uint32_t entry = rd32(img + 24), phoff = rd32(img + 28);
+    int phent = img[42] | (img[43] << 8), phnum = img[44] | (img[45] << 8);
+    uint32_t lo = 0xFFFFFFFFu, hi = 0, memtop = mem_total_kb * 1024;
+    for (int i = 0; i < phnum; i++) {                              /* check every loadable segment fits in free memory */
+        const uint8_t *ph = img + phoff + (uint32_t)i * (uint32_t)phent;
+        if (rd32(ph) != 1) continue;
+        uint32_t va = rd32(ph + 8), msz = rd32(ph + 20);
+        if (va < lo) lo = va; if (va + msz > hi) hi = va + msz;
+    }
+    if (lo < heap + 0x100000 || hi + 0x2400000 > memtop) { scpy(lin_err, "program does not fit in free memory", 80); return -1; }
+    for (int i = 0; i < phnum; i++) {
+        const uint8_t *ph = img + phoff + (uint32_t)i * (uint32_t)phent;
+        if (rd32(ph) != 1) continue;
+        uint32_t off = rd32(ph + 4), va = rd32(ph + 8), fsz = rd32(ph + 16), msz = rd32(ph + 20);
+        kmemcpy((void *)va, img + off, fsz);
+        for (uint32_t k = fsz; k < msz; k++) ((uint8_t *)va)[k] = 0;
+    }
+    lin_brk0 = lin_brk = (hi + 0xFFF) & ~0xFFFu;
+    /* stack: argc, argv[0], NULL, envp NULL, auxv {AT_PAGESZ, 4096}, {AT_NULL} */
+    uint32_t top = memtop - 0x100000, sp = top;
+    int L = (int)kstrlen(argv0) + 1; sp -= (uint32_t)L; kmemcpy((void *)sp, argv0, (uint32_t)L); uint32_t a0 = sp;
+    sp &= ~15u;
+    uint32_t v[8] = { 1, a0, 0, 0, 6, 4096, 0, 0 };
+    sp -= sizeof(v); kmemcpy((void *)sp, v, sizeof(v));
+    lin_runs++;
+    dbg("linux: running "); dbg(argv0); dbg("\n");
+    int code = user_run(entry, sp);
+    return code;
+}
+static int linux_cmd(char *line) {
+    if (kstreq(line, "linux") || kstreq(line, "bins")) {
+        puts("  Real Linux i386 programs (ELF) that Tenketsu can run in user mode:\n");
+        for (int i = 0; i < NLBIN; i++) { puts("    ./"); puts(LBIN[i].name); puts("   "); putu((uint32_t)(LBIN[i].end - LBIN[i].start)); puts(" bytes - "); puts(LBIN[i].desc); putc(10); }
+        puts("  System calls supported: exit read write writev getpid getuid brk uname time nanosleep ioctl\n");
+        return 1;
+    }
+    if (line[0] == '.' && line[1] == '/') {
+        for (int i = 0; i < NLBIN; i++) if (kstreq(line + 2, LBIN[i].name)) {
+            uint32_t t0 = ticks;
+            int code = linux_exec(LBIN[i].start, (uint32_t)(LBIN[i].end - LBIN[i].start), LBIN[i].name);
+            if (code < 0 && lin_err[0]) { puts("  "); puts(lin_err); putc(10); return 1; }
+            puts("  [exited with code "); putu((uint32_t)code); puts(" after "); putu((ticks - t0) * 10); puts(" ms]\n");
+            return 1;
+        }
+        puts("  no such program (type linux)\n"); return 1;
+    }
+    return 0;
+}
