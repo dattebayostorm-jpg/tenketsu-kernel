@@ -3,7 +3,8 @@
 set -u
 ISO=${1:-tenketsu-kernel.iso}
 mkdir -p shots /tmp/v
-qemu-system-i386 -cdrom "$ISO" -m 256 -vga std -display none -nic user,model=rtl8139 -serial file:/tmp/serial.log -rtc base=localtime \
+dd if=/dev/zero of=/tmp/disk.img bs=1M count=8 2>/dev/null
+qemu-system-i386 -cdrom "$ISO" -drive file=/tmp/disk.img,format=raw,if=ide,index=0 -boot d -m 256 -vga std -display none -nic user,model=rtl8139 -serial file:/tmp/serial.log -rtc base=localtime \
   -qmp unix:/tmp/q.sock,server,nowait -qmp unix:/tmp/r.sock,server,nowait &
 QPID=$!
 sleep 1.5
@@ -90,6 +91,9 @@ launch news; sleep 6; shot 40-news
 launch snip; sleep 0.5; click 263 146; sleep 4; shot 41-snip
 launch browser; sleep 0.5; typ "https://example.com"; sleep 8; shot 46-https-example
 typ "https://en.wikipedia.org/wiki/India"; sleep 15; shot 47-https-wikipedia
+launch terminal; typ clear; typ "write diary.txt Saved on my own disk"; typ disk; sleep 4; shot 54-disk-before
+typ reboot; sleep 6; shot 55-rebooting; sleep 4; click 512 600; sleep 1.5
+launch terminal; typ clear; typ ls; typ "cat diary.txt"; typ disk; shot 56-after-reboot
 launch security; sleep 0.6; shot 42-security
 launch text; sleep 0.4; combo meta_l dot; sleep 0.8; shot 48-emoji; key esc
 combo meta_l d; sleep 0.6; shot 49-show-desktop

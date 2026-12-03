@@ -886,7 +886,7 @@ static void privacy_draw(int x, int y, int w, int h) {
     cy += card_h + gap;
 
     num_str((uint32_t)fs_count(), nbuf);
-    scpy(stor, "Files live in memory; gone after power off. ", 72);
+    scpy(stor, "Files are saved only on this computer's own disk", 72);
     scat(stor, nbuf);
     scat(stor, " files now");
     privacy_card(x + pad, cy, cw, card_h, "Storage", stor);

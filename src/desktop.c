@@ -198,7 +198,16 @@ static int weather_ok; static char weather_line[64];
 static int night_light, night_auto = 1, night_last = -1, dnd, cursor_big;
 static void set_custom_wallpaper(const uint32_t *src, int sw, int sh, int sstride);
 static void accent_from_wallpaper(void);
-static void set_wallpaper(int i) { if (i < 0 || i >= NWALL) return; wall_idx = i; wallp = WALLS[i]; blurp = BLURS[i]; }
+static uint32_t *ws_pix, *ws_blur;                       /* wallpaper scaled to a non-1024x768 screen */
+static void set_wallpaper(int i) {
+    if (i < 0 || i >= NWALL) return;
+    wall_idx = i; wallp = WALLS[i]; blurp = BLURS[i];
+    int sw = 1024, sh = 768;
+    if (i == 4 || (FW == sw && FH == sh)) return;            /* built-in art is 1024x768; custom pictures are made at screen size */
+    if (!ws_pix) { ws_pix = kmalloc((uint32_t)(FW * FH * 4)); ws_blur = kmalloc((uint32_t)(FW * FH * 4)); }
+    for (int y = 0; y < FH; y++) { int sy = y * sh / FH; for (int x = 0; x < FW; x++) { int sx = x * sw / FW; ws_pix[y * FW + x] = WALLS[i][sy * sw + sx]; ws_blur[y * FW + x] = BLURS[i][sy * sw + sx]; } }
+    wallp = ws_pix; blurp = ws_blur;
+}
 
 /* ================================================================== in-memory file system */
 #define NFILE 32
@@ -301,6 +310,7 @@ static void aicon(int a, int kind, int x, int y, unsigned alpha) {   /* kind 0 =
 #include "net.c"
 #include "crypto.c"
 #include "tls.c"
+#include "disk.c"
 #include "browser.c"
 #include "apps4.c"
 #include "apps5.c"
@@ -467,7 +477,7 @@ static void files_draw(int x, int y, int w, int h) {
     ftext(x + 28, y + 22, "Places", C_FAINT, &F_SM);
     rrect(x + 20, y + 42, 134, 30, 8, ACC, 50); blit(ICON_T[A_FILES], x + 28, y + 46, 255); ftext(x + 58, y + 48, "Home", C_TXT, &F_UI);
     ftext(x + 58, y + 84, "Desktop", C_DIM, &F_UI); ftext(x + 58, y + 114, "Documents", C_DIM, &F_UI);
-    char b[32]; num_str((uint32_t)fs_count(), b); scat(b, " files, in memory");
+    char b[80]; num_str((uint32_t)fs_count(), b); scat(b, " files - "); scat(b, disk_status);
     ftext(x + 24, y + h - 60, "F2 rename  -  Ctrl+Shift+C copy name", C_FAINT, &F_SM);
     ftext(x + 24, y + h - 40, b, C_FAINT, &F_SM);
     int lx = x + 174, lw = w - 186;
@@ -1266,6 +1276,12 @@ static void on_release(int x, int y) {
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
     if (net_cmd(line)) return 1;
+    if (kstreq(line, "disk")) { puts("  "); puts(disk_status); puts("
+  saves: "); putu(disk_saves); putc('
+'); return 1; }
+    if (kstreq(line, "sync")) { puts(disk_save() ? "  saved to disk
+" : "  no disk
+"); return 1; }
     if (kstreq(line, "ls")) { for (int i = 0; i < NFILE; i++) if (FS[i].used) { puts("  "); puts(FS[i].name); puts("   "); putu((uint32_t)FS[i].len); puts(" B\n"); } return 1; }
     if (kstarts(line, "cat ")) { int i = fs_find(line + 4); if (i < 0) { puts("  no such file\n"); return 1; } puts(FS[i].data); if (FS[i].len && FS[i].data[FS[i].len - 1] != '\n') putc('\n'); return 1; }
     if (kstarts(line, "rm ")) { int i = fs_find(line + 3); if (i < 0) puts("  no such file\n"); else { FS[i].used = 0; puts("  removed\n"); } return 1; }
@@ -1316,6 +1332,7 @@ static void desktop(void) {
     ext_register(EXT_A, 10); ext_register(EXT_B, 10); ext_register(EXT_C, 10); ext_register(EXT_D, 10);
     for (int a = 0; a < NAPP; a++) W[a].inst = !AI[a].store;
     fs_init();
+    disk_init();
     { int r = crypto_selftest(); dbg("Tenketsu crypto self-test: "); dbg(r == 31 ? "ALL PASS" : "FAIL"); dbgn("  mask=", (uint32_t)r); }
     outc = term_putc; clearfn = term_clear; out_width = TCOLS; extra_cmd = term_extra;
     splash();
@@ -1343,6 +1360,7 @@ static void desktop(void) {
         if (want_open >= 0) { open_app(want_open); want_open = -1; }
         for (int a = 0; a < NAPP; a++) if (W[a].open) app_tick(a);
         fx_tick();
+        disk_tick();
         if (unlocking && ticks - unlock_t >= 30) {
             unlocking = 0; locked = 0;
             static int first = 1; if (first) { first = 0; notify("Welcome to Tenketsu OS", "Everything on screen is written from scratch."); }
