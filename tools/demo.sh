@@ -18,7 +18,7 @@ q()  { echo "$1" >&3; }
 shot() { rm -f /tmp/$1.ppm; q "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"/tmp/$1.ppm\"}}"; for i in $(seq 40); do [ -s /tmp/$1.ppm ] && break; sleep 0.1; done; sleep 0.3; convert /tmp/$1.ppm shots/$1.png; echo "shot $1"; }
 key() { q "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[{\"type\":\"qcode\",\"data\":\"$1\"}],\"hold-time\":40}}"; sleep 0.13; }
 skey() { q "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[{\"type\":\"qcode\",\"data\":\"shift\"},{\"type\":\"qcode\",\"data\":\"$1\"}],\"hold-time\":40}}"; sleep 0.13; }
-typ() { echo "$1" | fold -w1 | while IFS= read -r ch; do case "$ch" in " ") key spc;; "*") skey 8;; ') key apostrophe;; "{") skey bracket_left;; "}") skey bracket_right;; "[") key bracket_left;; "]") key bracket_right;; ",") key comma;; ";") key semicolon;; ":") skey semicolon;; "|") skey backslash;; ">") skey dot;; "<") skey comma;; "$") skey 4;; "=") key equal;; "(") skey 9;; ")") skey 0;; "_") skey minus;; "+") skey equal;; "?") skey slash;; "!") skey 1;; ".") key dot;; "-") key minus;; "/") key slash;; [A-Z]) skey "$(echo "$ch" | tr A-Z a-z)";; "") ;; *) key "$ch";; esac; done; key ret; sleep 0.8; }
+typ() { echo "$1" | fold -w1 | while IFS= read -r ch; do case "$ch" in " ") key spc;; "*") skey 8;; "'") key apostrophe;; "{") skey bracket_left;; "}") skey bracket_right;; "[") key bracket_left;; "]") key bracket_right;; ",") key comma;; ";") key semicolon;; ":") skey semicolon;; "|") skey backslash;; ">") skey dot;; "<") skey comma;; "$") skey 4;; "=") key equal;; "(") skey 9;; ")") skey 0;; "_") skey minus;; "+") skey equal;; "?") skey slash;; "!") skey 1;; ".") key dot;; "-") key minus;; "/") key slash;; [A-Z]) skey "$(echo "$ch" | tr A-Z a-z)";; "") ;; *) key "$ch";; esac; done; key ret; sleep 0.8; }
 CX=512; CY=384
 mv() { q "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"rel\",\"data\":{\"axis\":\"x\",\"value\":$1}},{\"type\":\"rel\",\"data\":{\"axis\":\"y\",\"value\":$2}}]}}"; sleep 0.04; }
 go() { # glide to an absolute point
@@ -101,7 +101,7 @@ rclick 600 400; sleep 0.6; shot 50-context-menu; key esc
 click 990 15; sleep 0.8; shot 51-notifications; key esc
 click 800 15; sleep 0.8; shot 52-quick-settings; key esc
 combo meta_l d; sleep 0.4; combo alt tab; sleep 0.6; shot 53-after-alttab
-launch javascript; sleep 0.6; typ "let a = [1, 2, 3, 4, 5]"; typ "a.map(x => x * x).filter(x => x > 4)"; typ "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }"; typ "fib(20)"; typ "console.log('hello from TenketsuJS')"; sleep 0.5; shot 65-javascript
+launch javascript; sleep 0.6; typ "let a = [1, 2, 3, 4, 5]"; typ "a.map(x => x * x).filter(x => x > 4)"; typ "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }"; typ "fib(20)"; typ "console.log(6 * 7, [1, 2].length)"; sleep 0.5; shot 65-javascript
 launch terminal; typ clear; typ linux; typ "./hello"; typ "./primes"; typ "./countdown"; sleep 2; shot 64-linux-binaries
 launch terminal; typ clear; typ "ls | grep txt | sort"; typ "set name=Tenketsu"; typ 'echo hello from $name > hi.txt'; typ "cat hi.txt"; typ "ps"; typ "uname"; shot 57-tsh2
 typ "passwd tenketsu123"; typ "setname Udith"; sleep 0.5; combo meta_l l; sleep 1.2; shot 58-lock-password
