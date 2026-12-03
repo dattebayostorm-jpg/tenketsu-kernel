@@ -289,10 +289,67 @@ def icon_photos(n):
     return finish(im, n)
 
 
+def icon_2048(n):
+    im, N = squircle(n, "#FCD34D", "#F59E0B"); d = ImageDraw.Draw(im)
+    d.rounded_rectangle([N * 0.16, N * 0.3, N * 0.84, N * 0.7], radius=N * 0.08, fill=(255, 255, 255, 235))
+    d.text((N / 2, N / 2), "2048", font=ImageFont.truetype(SANSB, int(N * 0.22)), fill=(180, 83, 9, 255), anchor="mm")
+    return finish(im, n)
+
+
+def icon_ttt(n):
+    im, N = squircle(n, "#1E293B", "#0F172A"); d = ImageDraw.Draw(im)
+    for k in (1, 2):
+        d.line([(N * (0.2 + k * 0.2), N * 0.2), (N * (0.2 + k * 0.2), N * 0.8)], fill=(148, 163, 184, 255), width=int(N * 0.025))
+        d.line([(N * 0.2, N * (0.2 + k * 0.2)), (N * 0.8, N * (0.2 + k * 0.2))], fill=(148, 163, 184, 255), width=int(N * 0.025))
+    w = int(N * 0.045)
+    d.line([(N * 0.25, N * 0.25), (N * 0.35, N * 0.35)], fill=(34, 211, 238, 255), width=w); d.line([(N * 0.35, N * 0.25), (N * 0.25, N * 0.35)], fill=(34, 211, 238, 255), width=w)
+    d.ellipse([N * 0.44, N * 0.44, N * 0.56, N * 0.56], outline=(244, 114, 182, 255), width=w)
+    d.line([(N * 0.65, N * 0.65), (N * 0.75, N * 0.75)], fill=(34, 211, 238, 255), width=w); d.line([(N * 0.75, N * 0.65), (N * 0.65, N * 0.75)], fill=(34, 211, 238, 255), width=w)
+    return finish(im, n)
+
+
+def icon_music(n):
+    im, N = squircle(n, "#FB7185", "#BE185D"); d = ImageDraw.Draw(im)
+    d.rectangle([N * 0.42, N * 0.22, N * 0.47, N * 0.66], fill=(255, 255, 255, 255))
+    d.rectangle([N * 0.62, N * 0.18, N * 0.67, N * 0.6], fill=(255, 255, 255, 255))
+    d.polygon([(N * 0.42, N * 0.22), (N * 0.67, N * 0.16), (N * 0.67, N * 0.27), (N * 0.42, N * 0.33)], fill=(255, 255, 255, 255))
+    for (x, y) in ((0.36, 0.68), (0.56, 0.62)):
+        d.ellipse([N * x, N * (y - 0.05), N * (x + 0.13), N * (y + 0.06)], fill=(255, 255, 255, 255))
+    return finish(im, n)
+
+
+def icon_notes(n):
+    im, N = squircle(n, "#FDE68A", "#FBBF24"); d = ImageDraw.Draw(im)
+    d.rounded_rectangle([N * 0.2, N * 0.2, N * 0.8, N * 0.8], radius=N * 0.05, fill=(254, 249, 195, 255))
+    for i in range(4):
+        y = N * (0.34 + i * 0.12); d.line([(N * 0.3, y), (N * (0.7 if i < 3 else 0.52), y)], fill=(161, 98, 7, 255), width=int(N * 0.03))
+    return finish(im, n)
+
+
+def icon_privacy(n):
+    im, N = squircle(n, "#34D399", "#065F46"); d = ImageDraw.Draw(im)
+    d.polygon([(N * 0.5, N * 0.16), (N * 0.78, N * 0.28), (N * 0.74, N * 0.6), (N * 0.5, N * 0.84), (N * 0.26, N * 0.6), (N * 0.22, N * 0.28)], fill=(255, 255, 255, 240))
+    d.line([(N * 0.38, N * 0.5), (N * 0.47, N * 0.6), (N * 0.64, N * 0.4)], fill=(5, 150, 105, 255), width=int(N * 0.06), joint="curve")
+    return finish(im, n)
+
+
+def icon_browser(n):
+    im, N = squircle(n, "#38BDF8", "#4F46E5"); d = ImageDraw.Draw(im)
+    c, R, w = N / 2, N * 0.3, max(2, int(N * 0.035))
+    d.ellipse([c - R, c - R, c + R, c + R], outline=(255, 255, 255, 245), width=w)
+    d.ellipse([c - R * 0.45, c - R, c + R * 0.45, c + R], outline=(255, 255, 255, 245), width=w)
+    d.line([(c, c - R), (c, c + R)], fill=(255, 255, 255, 245), width=w)
+    d.line([(c - R, c), (c + R, c)], fill=(255, 255, 255, 245), width=w)
+    for yy in (-0.5, 0.5):
+        hw = R * 0.86; d.line([(c - hw, c + R * yy), (c + hw, c + R * yy)], fill=(255, 255, 255, 200), width=max(1, w - 1))
+    return finish(im, n)
+
+
 # order must match the app list in src/desktop.c
 ICONS = [("FILES", icon_files), ("TERM", icon_terminal), ("EDIT", icon_editor), ("CALC", icon_calc), ("PAINT", icon_paint),
          ("CLOCK", icon_clock), ("CAL", icon_calendar), ("TASK", icon_system), ("SET", icon_settings), ("STORE", icon_store),
-         ("ABOUT", icon_about), ("SNAKE", icon_snake), ("MINES", icon_mines), ("PIANO", icon_piano), ("PHOTOS", icon_photos)]
+         ("ABOUT", icon_about), ("SNAKE", icon_snake), ("MINES", icon_mines), ("PIANO", icon_piano), ("PHOTOS", icon_photos),
+         ("G2048", icon_2048), ("TTT", icon_ttt), ("MUSIC", icon_music), ("NOTES", icon_notes), ("PRIV", icon_privacy), ("BROWSER", icon_browser)]
 NI = len(ICONS)
 for nm, fn in ICONS:
     img(nm + "_S", fn(50)); img(nm + "_L", fn(72)); img(nm + "_T", fn(22))

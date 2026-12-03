@@ -208,7 +208,7 @@ static void fs_init(void) {
 }
 
 /* ================================================================== apps */
-enum { A_FILES, A_TERM, A_EDIT, A_CALC, A_PAINT, A_CLOCK, A_CAL, A_TASK, A_SET, A_STORE, A_ABOUT, A_SNAKE, A_MINES, A_PIANO, A_PHOTOS, NAPP };
+enum { A_FILES, A_TERM, A_EDIT, A_CALC, A_PAINT, A_CLOCK, A_CAL, A_TASK, A_SET, A_STORE, A_ABOUT, A_SNAKE, A_MINES, A_PIANO, A_PHOTOS, A_2048, A_TTT, A_MUSIC, A_NOTES, A_PRIV, A_BROWSER, NAPP };
 typedef struct { const char *name, *cmd, *desc; int cw, ch, store; } AppInfo;
 static const AppInfo AI[NAPP] = {
     { "Files", "files", "Browse and manage your files", 560, 400, 0 },
@@ -226,6 +226,12 @@ static const AppInfo AI[NAPP] = {
     { "Minesweeper", "mines", "Clear the field without a boom", 336, 372, 1 },
     { "Piano", "piano", "Play music on the PC speaker", 560, 220, 1 },
     { "Photos", "photos", "View and set wallpapers", 600, 430, 1 },
+    { "2048", "2048", "Slide and merge tiles to reach 2048", 400, 470, 1 },
+    { "Tic-tac-toe", "tictactoe", "Play an AI that never loses", 360, 430, 1 },
+    { "Music", "music", "Songs on the PC speaker", 440, 300, 1 },
+    { "Sticky Notes", "notes", "Quick notes, saved to your files", 520, 400, 0 },
+    { "Privacy Center", "privacy", "What Tenketsu OS can and cannot do", 520, 420, 0 },
+    { "Browser", "browser", "Browse the web - our own network stack", 820, 560, 0 },
 };
 typedef struct { int x, y, w, h, open, min, inst; } Win;
 static Win W[NAPP];
@@ -233,6 +239,9 @@ static int Z[NAPP], NZ;
 static int top_app(void) { for (int i = NZ - 1; i >= 0; i--) if (!W[Z[i]].min) return Z[i]; return -1; }
 
 #include "apps2.c"
+#include "apps3.c"
+#include "net.c"
+#include "browser.c"
 
 /* ---------------------------------------------------------------- Terminal */
 #define TCOLS 74
@@ -698,7 +707,8 @@ static void app_open_cb(int a) {
     case A_TERM: term_open(); break; case A_EDIT: edit_open(); break; case A_FILES: files_open(); break;
     case A_CALC: calc_open(); break; case A_PAINT: paint_open(); break; case A_SNAKE: snake_open(); break;
     case A_CLOCK: clock_open(); break; case A_CAL: cal_open(); break; case A_MINES: mines_open(); break;
-    case A_PIANO: piano_open(); break; case A_PHOTOS: photos_open(); break; default: break;
+    case A_PIANO: piano_open(); break; case A_PHOTOS: photos_open(); break;
+    case A_2048: g2048_open(); break; case A_TTT: ttt_open(); break; case A_MUSIC: music_open(); break; case A_NOTES: notes_open(); break; case A_PRIV: privacy_open(); break; case A_BROWSER: browser_open(); break; default: break;
     }
 }
 static void app_draw(int a, int x, int y, int w, int h) {
@@ -708,7 +718,8 @@ static void app_draw(int a, int x, int y, int w, int h) {
     case A_TASK: task_draw(x, y, w, h); break; case A_SET: set_draw(x, y, w, h); break; case A_STORE: store_draw(x, y, w, h); break;
     case A_ABOUT: about_draw(x, y, w, h); break;
     case A_CLOCK: clock_draw(x, y, w, h); break; case A_CAL: cal_draw(x, y, w, h); break; case A_MINES: mines_draw(x, y, w, h); break;
-    case A_PIANO: piano_draw(x, y, w, h); break; case A_PHOTOS: photos_draw(x, y, w, h); break; default: break;
+    case A_PIANO: piano_draw(x, y, w, h); break; case A_PHOTOS: photos_draw(x, y, w, h); break;
+    case A_2048: g2048_draw(x, y, w, h); break; case A_TTT: ttt_draw(x, y, w, h); break; case A_MUSIC: music_draw(x, y, w, h); break; case A_NOTES: notes_draw(x, y, w, h); break; case A_PRIV: privacy_draw(x, y, w, h); break; case A_BROWSER: browser_draw(x, y, w, h); break; default: break;
     }
 }
 static void app_mouse(int a, int lx, int ly, int kind, int w, int h) {
@@ -717,21 +728,24 @@ static void app_mouse(int a, int lx, int ly, int kind, int w, int h) {
     case A_CALC: calc_mouse(lx, ly, kind, w, h); break; case A_PAINT: paint_mouse(lx, ly, kind); break;
     case A_TASK: task_mouse(lx, ly, kind, w); break; case A_SET: set_mouse(lx, ly, kind, w); break; case A_STORE: store_mouse(lx, ly, kind, w); break;
     case A_CLOCK: clock_mouse(lx, ly, kind); break; case A_CAL: cal_mouse(lx, ly, kind); break; case A_MINES: mines_mouse(lx, ly, kind); break;
-    case A_PIANO: piano_mouse(lx, ly, kind); break; case A_PHOTOS: photos_mouse(lx, ly, kind); break; default: break;
+    case A_PIANO: piano_mouse(lx, ly, kind); break; case A_PHOTOS: photos_mouse(lx, ly, kind); break;
+    case A_2048: g2048_mouse(lx, ly, kind); break; case A_TTT: ttt_mouse(lx, ly, kind); break; case A_MUSIC: music_mouse(lx, ly, kind); break; case A_NOTES: notes_mouse(lx, ly, kind); break; case A_PRIV: privacy_mouse(lx, ly, kind); break; case A_BROWSER: browser_mouse(lx, ly, kind, w, h); break; default: break;
     }
 }
 static void app_key(int a, char c) {
     switch (a) {
     case A_TERM: term_key(c); break; case A_EDIT: edit_key(c); break; case A_CALC: calc_key(c); break; case A_SNAKE: snake_key(c); break;
     case A_CLOCK: clock_key(c); break; case A_CAL: cal_key(c); break; case A_MINES: mines_key(c); break;
-    case A_PIANO: piano_key(c); break; case A_PHOTOS: photos_key(c); break; default: break;
+    case A_PIANO: piano_key(c); break; case A_PHOTOS: photos_key(c); break;
+    case A_2048: g2048_key(c); break; case A_TTT: ttt_key(c); break; case A_MUSIC: music_key(c); break; case A_NOTES: notes_key(c); break; case A_PRIV: privacy_key(c); break; case A_BROWSER: browser_key(c); break; default: break;
     }
 }
 static void app_tick(int a) {
     switch (a) {
     case A_SNAKE: snake_tick(); break; case A_STORE: store_tick(); break;
     case A_CLOCK: clock_tick(); break; case A_CAL: cal_tick(); break; case A_MINES: mines_tick(); break;
-    case A_PIANO: piano_tick(); break; case A_PHOTOS: photos_tick(); break; default: break;
+    case A_PIANO: piano_tick(); break; case A_PHOTOS: photos_tick(); break;
+    case A_2048: g2048_tick(); break; case A_TTT: ttt_tick(); break; case A_MUSIC: music_tick(); break; case A_NOTES: notes_tick(); break; case A_PRIV: privacy_tick(); break; default: break;
     }
 }
 
@@ -754,7 +768,7 @@ static void open_app(int a) {
 static void close_app(int a) {
     if (!W[a].open) return;
     W[a].open = 0; W[a].min = 0; int k = 0; for (int i = 0; i < NZ; i++) if (Z[i] != a) Z[k++] = Z[i]; NZ = k;
-    if (a == A_PIANO) beep_off();
+    if (a == A_PIANO || a == A_MUSIC) beep_off();
 }
 static void draw_window(int a) {
     Win *w = &W[a]; int x = w->x, y = w->y, ww = w->w, hh = w->h, f = top_app() == a;
@@ -806,8 +820,8 @@ static void draw_topbar(void) {
     rrect(sx0 - 34, 8, 26, 14, 4, 0xFFFFFF, 0); rstroke(sx0 - 34, 8, 24, 14, 4, C_DIM, 200); fill(sx0 - 31, 11, 14, 8, C_TXT); fill(sx0 - 10, 12, 2, 6, C_DIM);
 }
 
-#define DOCK_PINNED 7
-static const int PINNED[DOCK_PINNED] = { A_FILES, A_TERM, A_EDIT, A_CALC, A_PAINT, A_STORE, A_SET };
+#define DOCK_PINNED 8
+static const int PINNED[DOCK_PINNED] = { A_BROWSER, A_FILES, A_TERM, A_EDIT, A_CALC, A_PAINT, A_STORE, A_SET };
 static int dock_items(int *out) {
     int n = 0;
     for (int i = 0; i < DOCK_PINNED; i++) out[n++] = PINNED[i];
@@ -977,6 +991,7 @@ static void on_release(int x, int y) {
 
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
+    if (net_cmd(line)) return 1;
     if (kstreq(line, "ls")) { for (int i = 0; i < NFILE; i++) if (FS[i].used) { puts("  "); puts(FS[i].name); puts("   "); putu((uint32_t)FS[i].len); puts(" B\n"); } return 1; }
     if (kstarts(line, "cat ")) { int i = fs_find(line + 4); if (i < 0) { puts("  no such file\n"); return 1; } puts(FS[i].data); if (FS[i].len && FS[i].data[FS[i].len - 1] != '\n') putc('\n'); return 1; }
     if (kstarts(line, "rm ")) { int i = fs_find(line + 3); if (i < 0) puts("  no such file\n"); else { FS[i].used = 0; puts("  removed\n"); } return 1; }

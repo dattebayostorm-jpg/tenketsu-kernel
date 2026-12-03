@@ -3,7 +3,7 @@
 set -u
 ISO=${1:-tenketsu-kernel.iso}
 mkdir -p shots /tmp/v
-qemu-system-i386 -cdrom "$ISO" -m 256 -vga std -display none -rtc base=localtime \
+qemu-system-i386 -cdrom "$ISO" -m 256 -vga std -display none -nic user,model=rtl8139 -rtc base=localtime \
   -qmp unix:/tmp/q.sock,server,nowait -qmp unix:/tmp/r.sock,server,nowait &
 QPID=$!
 sleep 1.5
@@ -62,6 +62,12 @@ launch photos; sleep 0.6; shot 16-photos
 launch settings; sleep 0.5; click 378 181; sleep 0.3; click 588 301; sleep 0.8; shot 17-settings
 launch task; sleep 1.5; shot 18-tasks
 launch about; sleep 0.6; shot 19-about
+launch terminal; typ clear; typ ifconfig; typ "ping 10.0.2.2"; typ "host example.com"; sleep 1; shot 20-network
+launch browser; sleep 0.6; shot 21-browser-home
+typ "info.cern.ch"; sleep 4; shot 22-browser-cern
+key down; key down; sleep 0.4
+click 60 15; sleep 0.4; typ browser; sleep 0.5
+typ "india"; sleep 8; shot 23-browser-search
 rm -f /tmp/rec; wait $RPID 2>/dev/null
 sleep 1
 T1=$(date +%s.%N)

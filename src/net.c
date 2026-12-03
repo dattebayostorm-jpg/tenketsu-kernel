@@ -1,0 +1,274 @@
+/*
+ * Tenketsu OS networking - written from scratch.
+ *   PCI scan -> RTL8139 network card driver -> Ethernet -> ARP -> IPv4 -> ICMP (ping) / UDP (DHCP, DNS) / TCP -> HTTP
+ * One TCP connection at a time, polled from the main loop (no IRQ needed). Included from desktop.c.
+ */
+static inline void outw(uint16_t p, uint16_t v) { __asm__ volatile("outw %0, %1" : : "a"(v), "Nd"(p)); }
+static inline void outl(uint16_t p, uint32_t v) { __asm__ volatile("outl %0, %1" : : "a"(v), "Nd"(p)); }
+static inline uint16_t inw(uint16_t p) { uint16_t r; __asm__ volatile("inw %1, %0" : "=a"(r) : "Nd"(p)); return r; }
+static inline uint32_t inl(uint16_t p) { uint32_t r; __asm__ volatile("inl %1, %0" : "=a"(r) : "Nd"(p)); return r; }
+
+static uint32_t pci_read(int bus, int dev, int fn, int off) { outl(0xCF8, 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) | ((uint32_t)fn << 8) | ((uint32_t)off & 0xFC)); return inl(0xCFC); }
+static void pci_write(int bus, int dev, int fn, int off, uint32_t v) { outl(0xCF8, 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)dev << 11) | ((uint32_t)fn << 8) | ((uint32_t)off & 0xFC)); outl(0xCFC, v); }
+
+/* ------------------------------------------------------------------ state */
+static uint16_t nio;                       /* card I/O base */
+static uint8_t mac[6], gwmac[6];
+static uint32_t myip, gwip, dnsip, netmask = 0xFFFFFF00u;
+static int net_found, net_up;
+static char net_err[64];
+#define RXSZ 32768
+static uint8_t rxbuf[RXSZ + 16 + 2048] __attribute__((aligned(16)));
+static uint8_t txb[4][1600] __attribute__((aligned(16)));
+static int txi; static uint32_t rxoff;
+static uint32_t net_rx, net_tx;            /* packet counters */
+
+static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static uint32_t get16(const uint8_t *p) { return ((uint32_t)p[0] << 8) | p[1]; }
+static uint32_t get32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+static uint32_t csum_add(uint32_t s, const uint8_t *p, int n) { for (int i = 0; i + 1 < n; i += 2) s += get16(p + i); if (n & 1) s += (uint32_t)p[n - 1] << 8; return s; }
+static uint16_t csum_fin(uint32_t s) { while (s >> 16) s = (s & 0xFFFF) + (s >> 16); return (uint16_t)~s; }
+static void ip_str(uint32_t ip, char *o) { o[0] = 0; for (int i = 3; i >= 0; i--) { char b[4]; num_str((ip >> (i * 8)) & 255, b); scat(o, b); if (i) scat(o, "."); } }
+
+/* ------------------------------------------------------------------ RTL8139 driver */
+static int rtl_init(void) {
+    for (int bus = 0; bus < 8; bus++) for (int dev = 0; dev < 32; dev++) {
+        uint32_t id = pci_read(bus, dev, 0, 0);
+        if ((id & 0xFFFF) != 0x10EC || (id >> 16) != 0x8139) continue;
+        nio = (uint16_t)(pci_read(bus, dev, 0, 0x10) & ~3u);
+        pci_write(bus, dev, 0, 0x04, pci_read(bus, dev, 0, 0x04) | 0x5);   /* I/O space + bus mastering (DMA) */
+        outb((uint16_t)(nio + 0x52), 0);                                 /* power on */
+        outb((uint16_t)(nio + 0x37), 0x10);                              /* reset */
+        for (int t = 0; t < 1000000 && (inb((uint16_t)(nio + 0x37)) & 0x10); t++) ;
+        for (int i = 0; i < 6; i++) mac[i] = inb((uint16_t)(nio + i));
+        outl((uint16_t)(nio + 0x30), (uint32_t)rxbuf);                    /* receive buffer (physical = virtual here) */
+        outw((uint16_t)(nio + 0x3C), 0);                                 /* no interrupts: we poll */
+        outl((uint16_t)(nio + 0x44), 0xF | (1 << 7) | (2 << 11));         /* accept broadcast/multicast/us, wrap, 32 KB ring */
+        outb((uint16_t)(nio + 0x37), 0x0C);                              /* receiver + transmitter on */
+        rxoff = 0;
+        return 1;
+    }
+    return 0;
+}
+static void eth_send(const uint8_t *dst, uint32_t type, const uint8_t *data, int len) {
+    if (!net_found || len > 1500) return;
+    uint8_t *f = txb[txi];
+    for (int t = 0; t < 200000; t++) { uint32_t s = inl((uint16_t)(nio + 0x10 + txi * 4)); if (s & (1 << 13)) break; }   /* wait: slot free */
+    kmemcpy(f, dst, 6); kmemcpy(f + 6, mac, 6); put16(f + 12, type); kmemcpy(f + 14, data, (uint32_t)len);
+    int n = len + 14; while (n < 60) f[n++] = 0;
+    outl((uint16_t)(nio + 0x20 + txi * 4), (uint32_t)f);
+    outl((uint16_t)(nio + 0x10 + txi * 4), (uint32_t)n);
+    txi = (txi + 1) & 3; net_tx++;
+}
+
+/* ------------------------------------------------------------------ ARP */
+static struct { uint32_t ip; uint8_t mac[6]; } arpc[8]; static int arpn;
+static const uint8_t BCAST[6] = { 255, 255, 255, 255, 255, 255 };
+static void arp_learn(uint32_t ip, const uint8_t *m) {
+    for (int i = 0; i < arpn; i++) if (arpc[i].ip == ip) { kmemcpy(arpc[i].mac, m, 6); return; }
+    int i = arpn < 8 ? arpn++ : 7; arpc[i].ip = ip; kmemcpy(arpc[i].mac, m, 6);
+}
+static void arp_send(int op, const uint8_t *tmac, uint32_t tip) {
+    uint8_t p[28];
+    put16(p, 1); put16(p + 2, 0x0800); p[4] = 6; p[5] = 4; put16(p + 6, (uint32_t)op);
+    kmemcpy(p + 8, mac, 6); put32(p + 14, myip); kmemcpy(p + 18, tmac, 6); put32(p + 24, tip);
+    eth_send(op == 1 ? BCAST : tmac, 0x0806, p, 28);
+}
+static void net_poll(void);
+static int arp_lookup(uint32_t ip, uint8_t *out) {
+    if (ip == 0xFFFFFFFFu) { kmemcpy(out, BCAST, 6); return 1; }
+    uint32_t hop = ((ip & netmask) == (myip & netmask)) ? ip : gwip;
+    for (int tries = 0; tries < 3; tries++) {
+        for (int i = 0; i < arpn; i++) if (arpc[i].ip == hop) { kmemcpy(out, arpc[i].mac, 6); return 1; }
+        static const uint8_t Z6[6] = { 0 }; arp_send(1, Z6, hop);
+        uint32_t t0 = ticks; while (ticks - t0 < 50) { net_poll(); for (int i = 0; i < arpn; i++) if (arpc[i].ip == hop) { kmemcpy(out, arpc[i].mac, 6); return 1; } }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ IPv4 / UDP / ICMP */
+static uint16_t ipid = 1;
+static uint8_t pkt[1600];
+static int ip_send(uint32_t dst, int proto, const uint8_t *data, int len) {
+    uint8_t m[6]; if (!arp_lookup(dst, m)) return 0;
+    uint8_t *h = pkt;
+    h[0] = 0x45; h[1] = 0; put16(h + 2, (uint32_t)(20 + len)); put16(h + 4, ipid++); put16(h + 6, 0x4000); h[8] = 64; h[9] = (uint8_t)proto;
+    put16(h + 10, 0); put32(h + 12, myip); put32(h + 16, dst); put16(h + 10, csum_fin(csum_add(0, h, 20)));
+    kmemcpy(h + 20, data, (uint32_t)len);
+    eth_send(m, 0x0800, h, 20 + len);
+    return 1;
+}
+static uint8_t ubuf[1600];
+static void udp_send(uint32_t dst, int sport, int dport, const uint8_t *data, int len) {
+    put16(ubuf, (uint32_t)sport); put16(ubuf + 2, (uint32_t)dport); put16(ubuf + 4, (uint32_t)(8 + len)); put16(ubuf + 6, 0);
+    kmemcpy(ubuf + 8, data, (uint32_t)len);
+    ip_send(dst, 17, ubuf, 8 + len);
+}
+static volatile int ping_ok; static uint16_t ping_seq;
+static void ping_send(uint32_t dst) {
+    uint8_t p[40]; p[0] = 8; p[1] = 0; put16(p + 2, 0); put16(p + 4, 0x7E57); put16(p + 6, ++ping_seq);
+    for (int i = 8; i < 40; i++) p[i] = (uint8_t)('a' + i % 26);
+    put16(p + 2, csum_fin(csum_add(0, p, 40))); ping_ok = 0; ip_send(dst, 1, p, 40);
+}
+
+/* ------------------------------------------------------------------ DHCP + DNS (UDP handlers) */
+static uint32_t dhcp_xid, dhcp_offer, dhcp_server; static int dhcp_state;
+static uint32_t dns_ans; static uint16_t dns_id; static int dns_done;
+static void dhcp_send(int type) {
+    static uint8_t d[300];
+    for (int i = 0; i < 300; i++) d[i] = 0;
+    d[0] = 1; d[1] = 1; d[2] = 6; put32(d + 4, dhcp_xid); put16(d + 10, 0x8000); kmemcpy(d + 28, mac, 6);
+    put32(d + 236, 0x63825363); int o = 240;
+    d[o++] = 53; d[o++] = 1; d[o++] = (uint8_t)type;
+    if (type == 3) { d[o++] = 50; d[o++] = 4; put32(d + o, dhcp_offer); o += 4; d[o++] = 54; d[o++] = 4; put32(d + o, dhcp_server); o += 4; }
+    d[o++] = 55; d[o++] = 3; d[o++] = 1; d[o++] = 3; d[o++] = 6;
+    d[o++] = 255;
+    udp_send(0xFFFFFFFFu, 68, 67, d, 300);
+}
+static void dhcp_recv(const uint8_t *d, int len) {
+    if (len < 240 || get32(d + 4) != dhcp_xid) return;
+    uint32_t yi = get32(d + 16); int type = 0; uint32_t router = 0, dns = 0, mask = 0, sid = 0;
+    for (int o = 240; o < len && d[o] != 255; ) {
+        int t = d[o]; if (!t) { o++; continue; } int l = d[o + 1];
+        if (t == 53) type = d[o + 2]; else if (t == 3 && l >= 4) router = get32(d + o + 2); else if (t == 6 && l >= 4) dns = get32(d + o + 2);
+        else if (t == 1 && l >= 4) mask = get32(d + o + 2); else if (t == 54 && l >= 4) sid = get32(d + o + 2);
+        o += 2 + l;
+    }
+    if (type == 2 && dhcp_state == 1) { dhcp_offer = yi; dhcp_server = sid; dhcp_state = 2; }
+    else if (type == 5 && dhcp_state == 2) { myip = yi; if (router) gwip = router; if (dns) dnsip = dns; if (mask) netmask = mask; dhcp_state = 3; }
+}
+static void dns_recv(const uint8_t *d, int len) {
+    if (len < 12 || get16(d) != dns_id) return;
+    int qd = (int)get16(d + 4), an = (int)get16(d + 6), o = 12;
+    for (int q = 0; q < qd; q++) { while (o < len && d[o]) { if ((d[o] & 0xC0) == 0xC0) { o++; break; } o += d[o] + 1; } o += 5; }
+    for (int a = 0; a < an && o + 10 < len; a++) {
+        if ((d[o] & 0xC0) == 0xC0) o += 2; else { while (o < len && d[o]) o += d[o] + 1; o++; }
+        int type = (int)get16(d + o), rl = (int)get16(d + o + 8); o += 10;
+        if (type == 1 && rl == 4) { dns_ans = get32(d + o); dns_done = 1; return; }
+        o += rl;
+    }
+    dns_done = -1;
+}
+
+/* ------------------------------------------------------------------ TCP (one connection) */
+enum { T_CLOSED, T_SYN, T_EST, T_DONE, T_RESET };
+static int tst; static uint32_t t_rip; static int t_rport, t_lport = 40000;
+static uint32_t snd_nxt, rcv_nxt;
+static uint8_t *tbuf_in; static uint32_t tin_len, tin_cap;
+static uint8_t tseg[1600];
+static void tcp_send(int flags, const uint8_t *data, int len) {
+    uint8_t *t = tseg;
+    put16(t, (uint32_t)t_lport); put16(t + 2, (uint32_t)t_rport); put32(t + 4, snd_nxt); put32(t + 8, rcv_nxt);
+    t[12] = 5 << 4; t[13] = (uint8_t)flags; put16(t + 14, 65535); put16(t + 16, 0); put16(t + 18, 0);
+    if (len) kmemcpy(t + 20, data, (uint32_t)len);
+    uint8_t ph[12]; put32(ph, myip); put32(ph + 4, t_rip); ph[8] = 0; ph[9] = 6; put16(ph + 10, (uint32_t)(20 + len));
+    put16(t + 16, csum_fin(csum_add(csum_add(0, ph, 12), t, 20 + len)));
+    ip_send(t_rip, 6, t, 20 + len);
+}
+#define TF_FIN 1
+#define TF_SYN 2
+#define TF_RST 4
+#define TF_PSH 8
+#define TF_ACK 16
+static void tcp_recv(uint32_t src, const uint8_t *t, int len) {
+    if (src != t_rip || (int)get16(t) != t_rport || (int)get16(t + 2) != t_lport || tst == T_CLOSED) return;
+    int hl = (t[12] >> 4) * 4, fl = t[13]; uint32_t seq = get32(t + 4), ack = get32(t + 8);
+    const uint8_t *data = t + hl; int dl = len - hl; if (dl < 0) return;
+    if (fl & TF_RST) { tst = T_RESET; return; }
+    if (tst == T_SYN) {
+        if ((fl & TF_SYN) && (fl & TF_ACK)) { rcv_nxt = seq + 1; snd_nxt = ack; tst = T_EST; tcp_send(TF_ACK, 0, 0); }
+        return;
+    }
+    if (tst != T_EST) return;
+    if (dl > 0) {
+        if (seq == rcv_nxt) {
+            uint32_t n = (uint32_t)dl; if (tin_len + n > tin_cap) n = tin_cap - tin_len;
+            kmemcpy(tbuf_in + tin_len, data, n); tin_len += n; rcv_nxt += (uint32_t)dl;
+        }
+        tcp_send(TF_ACK, 0, 0);
+    }
+    if ((fl & TF_FIN) && seq + (uint32_t)dl == rcv_nxt) { rcv_nxt++; tcp_send(TF_ACK | TF_FIN, 0, 0); snd_nxt++; tst = T_DONE; }
+}
+
+/* ------------------------------------------------------------------ receive path */
+static void ip_recv(const uint8_t *p, int len) {
+    if (len < 20 || (p[0] >> 4) != 4) return;
+    int hl = (p[0] & 15) * 4, tl = (int)get16(p + 2); if (tl < len) len = tl;
+    uint32_t src = get32(p + 12), dst = get32(p + 16); int proto = p[9];
+    if (myip && dst != myip && dst != 0xFFFFFFFFu) return;
+    const uint8_t *d = p + hl; int dl = len - hl; if (dl < 0) return;
+    if (proto == 1) { if (dl >= 8 && d[0] == 0) ping_ok = 1; else if (dl >= 8 && d[0] == 8 && myip) { static uint8_t r[1500]; if (dl > 1400) dl = 1400; kmemcpy(r, d, (uint32_t)dl); r[0] = 0; put16(r + 2, 0); put16(r + 2, csum_fin(csum_add(0, r, dl))); ip_send(src, 1, r, dl); } }
+    else if (proto == 17 && dl >= 8) {
+        int dport = (int)get16(d + 2), ul = (int)get16(d + 4) - 8; if (ul > dl - 8) ul = dl - 8;
+        if (dport == 68) dhcp_recv(d + 8, ul); else if (dport == 5353 || dport == 53000) dns_recv(d + 8, ul);
+    } else if (proto == 6 && dl >= 20) tcp_recv(src, d, dl);
+}
+static void net_poll(void) {
+    if (!net_found) return;
+    for (int guard = 0; guard < 64; guard++) {
+        if (inb((uint16_t)(nio + 0x37)) & 1) break;                  /* receive buffer empty */
+        uint8_t *h = rxbuf + rxoff;
+        uint32_t status = (uint32_t)h[0] | ((uint32_t)h[1] << 8), len = (uint32_t)h[2] | ((uint32_t)h[3] << 8);
+        if (!(status & 1) || len < 18 || len > 1600) {               /* bad frame: resync the ring */
+            outb((uint16_t)(nio + 0x37), 0x04); outb((uint16_t)(nio + 0x37), 0x0C); outl((uint16_t)(nio + 0x44), 0xF | (1 << 7) | (2 << 11)); rxoff = 0; outw((uint16_t)(nio + 0x38), (uint16_t)(0 - 16)); break;
+        }
+        uint8_t *f = h + 4; int fl = (int)len - 4; net_rx++;
+        uint32_t type = get16(f + 12);
+        if (type == 0x0806 && fl >= 42) {
+            const uint8_t *a = f + 14; uint32_t sip = get32(a + 14), tip = get32(a + 24);
+            arp_learn(sip, a + 8);
+            if (get16(a + 6) == 1 && myip && tip == myip) arp_send(2, a + 8, sip);
+        } else if (type == 0x0800) ip_recv(f + 14, fl - 14);
+        rxoff = (rxoff + len + 4 + 3) & ~3u; rxoff %= RXSZ;
+        outw((uint16_t)(nio + 0x38), (uint16_t)(rxoff - 16));
+        outw((uint16_t)(nio + 0x3E), inw((uint16_t)(nio + 0x3E)));
+    }
+}
+
+/* ------------------------------------------------------------------ high level */
+static void net_init(void) {
+    net_found = rtl_init();
+    if (!net_found) { scpy(net_err, "no network card found", 64); return; }
+    myip = 0; dhcp_xid = 0x7E000000u ^ (ticks * 2654435761u); dhcp_state = 1;
+    for (int tries = 0; tries < 3 && dhcp_state != 3; tries++) {
+        dhcp_state = 1; dhcp_send(1);
+        uint32_t t0 = ticks; while (ticks - t0 < 100 && dhcp_state < 2) net_poll();
+        if (dhcp_state == 2) { dhcp_send(3); t0 = ticks; while (ticks - t0 < 100 && dhcp_state < 3) net_poll(); }
+    }
+    if (dhcp_state != 3) { myip = 0x0A00020F; gwip = 0x0A000202; dnsip = 0x0A000203; }   /* QEMU defaults */
+    if (!gwip) gwip = 0x0A000202; if (!dnsip) dnsip = 0x0A000203;
+    net_up = 1;
+}
+static uint32_t parse_ip(const char *s) {
+    uint32_t ip = 0; for (int k = 0; k < 4; k++) { int v = 0, n = 0; while (*s >= '0' && *s <= '9') { v = v * 10 + (*s++ - '0'); n++; } if (!n || v > 255) return 0; ip = (ip << 8) | (uint32_t)v; if (k < 3) { if (*s != '.') return 0; s++; } } return *s ? 0 : ip;
+}
+static uint32_t dns_resolve(const char *name) {
+    uint32_t ip = parse_ip(name); if (ip) return ip;
+    if (!net_up) return 0;
+    static uint8_t q[300]; int o = 12;
+    dns_id = (uint16_t)(ticks * 7 + 1); for (int i = 0; i < 12; i++) q[i] = 0; put16(q, dns_id); put16(q + 2, 0x0100); put16(q + 4, 1);
+    const char *p = name;
+    while (*p && o < 270) { int k = 0; while (p[k] && p[k] != '.') k++; q[o++] = (uint8_t)k; for (int i = 0; i < k; i++) q[o++] = (uint8_t)p[i]; p += k; if (*p == '.') p++; }
+    q[o++] = 0; put16(q + o, 1); put16(q + o + 2, 1); o += 4;
+    for (int tries = 0; tries < 3; tries++) {
+        dns_done = 0; udp_send(dnsip, 53000, 53, q, o);
+        uint32_t t0 = ticks; while (ticks - t0 < 150 && !dns_done) net_poll();
+        if (dns_done == 1) return dns_ans;
+        if (dns_done == -1) return 0;
+    }
+    return 0;
+}
+/* blocking HTTP GET into buf. returns body offset (>=0) or -1, status in *code, total length in *outlen */
+static int tcp_get(uint32_t ip, int port, const char *req, uint8_t *buf, uint32_t cap, uint32_t *outlen) {
+    t_rip = ip; t_rport = port; t_lport = 40000 + (int)(ticks % 20000); tbuf_in = buf; tin_len = 0; tin_cap = cap;
+    snd_nxt = ticks * 2654435761u; rcv_nxt = 0; tst = T_SYN;
+    for (int tries = 0; tries < 3 && tst == T_SYN; tries++) { tcp_send(TF_SYN, 0, 0); uint32_t t0 = ticks; while (ticks - t0 < 150 && tst == T_SYN) net_poll(); }
+    if (tst != T_EST) { tst = T_CLOSED; return -1; }
+    int rl = (int)kstrlen(req); tcp_send(TF_PSH | TF_ACK, (const uint8_t *)req, rl); snd_nxt += (uint32_t)rl;
+    uint32_t t0 = ticks, last = 0;
+    while (tst == T_EST && ticks - t0 < 1500) { net_poll(); if (tin_len != last) { last = tin_len; t0 = ticks; } if (tin_len >= cap) break; }
+    if (tst == T_EST) tcp_send(TF_RST | TF_ACK, 0, 0);
+    tst = T_CLOSED; *outlen = tin_len;
+    return 0;
+}
