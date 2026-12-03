@@ -567,5 +567,44 @@ for i, (im, blur) in enumerate(WALLS):
     open(os.path.join(OUT_DIR, "wall%db.raw" % i), "wb").write(blur.tobytes("raw", "BGRX"))
     img("THUMB%d" % i, im.resize((120, 90), Image.LANCZOS))
 
+
+# ------------------------------------------------------------------ colour emoji (Noto Color Emoji, open licence)
+EMOJI = [("grin", "😀"), ("joy", "😂"), ("smile", "😊"), ("love", "😍"), ("cool", "😎"),
+         ("think", "🤔"), ("wow", "😮"), ("sleep", "😴"), ("cry", "😭"), ("angry", "😡"),
+         ("wink", "😉"), ("party", "🥳"), ("nerd", "🤓"), ("skull", "💀"), ("ghost", "👻"),
+         ("robot", "🤖"), ("alien", "👾"), ("thumbs up", "👍"), ("thumbs down", "👎"), ("clap", "👏"),
+         ("pray", "🙏"), ("muscle", "💪"), ("wave", "👋"), ("ok", "👌"), ("heart", "❤️"),
+         ("broken heart", "💔"), ("100", "💯"), ("fire", "🔥"), ("sparkles", "✨"), ("star", "⭐"),
+         ("rocket", "🚀"), ("laptop", "💻"), ("phone", "📱"), ("brain", "🧠"), ("bulb", "💡"),
+         ("lock", "🔒"), ("key", "🔑"), ("gear", "⚙️"), ("folder", "📁"), ("memo", "📝"),
+         ("books", "📚"), ("pencil", "✏️"), ("calendar", "📅"), ("alarm", "⏰"), ("check", "✅"),
+         ("cross", "❌"), ("warning", "⚠️"), ("party popper", "🎉"), ("cake", "🎂"), ("gift", "🎁"),
+         ("trophy", "🏆"), ("game", "🎮"), ("music", "🎵"), ("headphones", "🎧"), ("camera", "📷"),
+         ("earth", "🌍"), ("india", "🇮🇳"), ("sun", "☀️"), ("moon", "🌙"), ("bolt", "⚡"),
+         ("cricket", "🏏"), ("football", "⚽"), ("pizza", "🍕"), ("tea", "☕")]
+EMOJI_FONT = find("/usr/share/fonts/**/NotoColorEmoji.ttf")
+def emoji_img(ch):
+    if EMOJI_FONT:
+        try:
+            f = ImageFont.truetype(EMOJI_FONT, 109)
+            im = Image.new("RGBA", (160, 136), (0, 0, 0, 0))
+            ImageDraw.Draw(im).text((4, 0), ch, font=f, embedded_color=True)
+            bb = im.getbbox()
+            if bb:
+                im = im.crop(bb); side = max(im.width, im.height)
+                sq = Image.new("RGBA", (side, side), (0, 0, 0, 0)); sq.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
+                return sq.resize((48, 48), Image.LANCZOS)
+        except Exception as e:
+            print("emoji render failed:", e)
+    im = Image.new("RGBA", (48 * S, 48 * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.ellipse([4 * S, 4 * S, 44 * S, 44 * S], fill=(250, 204, 21, 255))
+    return im.resize((48, 48), Image.LANCZOS)
+for i, (nm, ch) in enumerate(EMOJI):
+    img("EMO%d" % i, emoji_img(ch))
+out.append("#define NEMOJI_ %d" % len(EMOJI))
+out.append("static const Img *const EMOJI_IMG[%d] = {%s};" % (len(EMOJI), ",".join("&IMG_EMO%d" % i for i in range(len(EMOJI)))))
+out.append("static const char *const EMOJI_NAME[%d] = {%s};" % (len(EMOJI), ",".join('"%s"' % nm for nm, _ in EMOJI)))
+print("emoji font:", EMOJI_FONT)
+
 open(OUT_H, "w").write("\n".join(out) + "\n")
 print("assets: %s, %d lines, fonts=%s" % (OUT_H, len(out), FAMILY))

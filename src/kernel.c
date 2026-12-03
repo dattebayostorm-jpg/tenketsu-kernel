@@ -135,21 +135,53 @@ static const char kms[128] = { 0, 27, '!','@','#','$','%','^','&','*','(',')','_
     0,'A','S','D','F','G','H','J','K','L',':','"','~',0,'|','Z','X','C','V','B','N','M','<','>','?',0,'*',0,' ' };
 static volatile char kbuf[256];
 static volatile uint8_t khead, ktail;
-static int shift, caps, e0;
+static int shift, caps, e0, ctrl, alt, super, super_used;
+/* shortcuts (Windows-style) go to their own queue */
+enum { SC_NONE, SC_WIN_D, SC_WIN_E, SC_WIN_L, SC_WIN_DOT, SC_WIN_V, SC_WIN_LEFT, SC_WIN_RIGHT, SC_WIN_UP, SC_WIN_DOWN,
+       SC_ALT_TAB, SC_ALT_F4, SC_CTRL_ALT_DEL, SC_PRTSC, SC_WIN, SC_CTRL_V, SC_ALT_UP, SC_ALT_SHIFT_TAB, SC_WIN_I, SC_WIN_A, SC_WIN_N, SC_WIN_PLUS, SC_WIN_MINUS, SC_WIN_CTRL_O, SC_F2, SC_CTRL_SHIFT_C };
+static volatile uint8_t scq[32]; static volatile uint8_t sc_head, sc_tail;
+static void sc_push(int s) { uint8_t n = (uint8_t)((sc_head + 1) & 31); if (n != sc_tail) { scq[sc_head] = (uint8_t)s; sc_head = n; } }
 static void kb_irq(void) {
     uint8_t sc = inb(0x60);
     if (sc == 0xE0) { e0 = 1; return; }
     int ext = e0; e0 = 0;
-    if (!ext && (sc == 0x2A || sc == 0x36)) { shift = 1; return; }
-    if (!ext && (sc == 0xAA || sc == 0xB6)) { shift = 0; return; }
-    if (sc == 0x3A) { caps = !caps; return; }
-    if (sc & 0x80) return;              /* key released */
+    int rel = sc & 0x80; uint8_t k = sc & 0x7F;
+    if (!ext && (k == 0x2A || k == 0x36)) { shift = !rel; return; }
+    if (ext && k == 0x2A) return;                         /* fake shift around PrintScreen */
+    if (k == 0x1D) { ctrl = !rel; return; }
+    if (k == 0x38) { alt = !rel; if (rel) sc_push(SC_ALT_UP); return; }
+    if (ext && (k == 0x5B || k == 0x5C)) {                /* Windows / Super key */
+        if (!rel) { super = 1; super_used = 0; } else { if (!super_used) sc_push(SC_WIN); super = 0; }
+        return;
+    }
+    if (!rel && k == 0x3A) { caps = !caps; return; }
+    if (rel) return;                                      /* key released */
+    if (ext && k == 0x37) { sc_push(SC_PRTSC); return; }  /* PrintScreen */
+    if (super) {
+        super_used = 1;
+        if (k == 0x20) sc_push(SC_WIN_D); else if (k == 0x12) sc_push(SC_WIN_E); else if (k == 0x26) sc_push(SC_WIN_L);
+        else if (k == 0x34) sc_push(SC_WIN_DOT); else if (k == 0x2F) sc_push(SC_WIN_V); else if (k == 0x17) sc_push(SC_WIN_I);
+        else if (k == 0x1E) sc_push(SC_WIN_A); else if (k == 0x31) sc_push(SC_WIN_N);
+        else if (k == 0x0D || k == 0x4E) sc_push(SC_WIN_PLUS); else if (k == 0x0C || k == 0x4A) sc_push(SC_WIN_MINUS);
+        else if (k == 0x18 && ctrl) sc_push(SC_WIN_CTRL_O);
+        else if (k == 0x4B) sc_push(SC_WIN_LEFT); else if (k == 0x4D) sc_push(SC_WIN_RIGHT); else if (k == 0x48) sc_push(SC_WIN_UP); else if (k == 0x50) sc_push(SC_WIN_DOWN);
+        return;
+    }
+    if (alt && k == 0x0F) { sc_push(shift ? SC_ALT_SHIFT_TAB : SC_ALT_TAB); return; }
+    if (alt && k == 0x3E) { sc_push(SC_ALT_F4); return; }
+    if (ctrl && alt && ext && k == 0x53) { sc_push(SC_CTRL_ALT_DEL); return; }
+    if (ctrl && k == 0x2F) { sc_push(SC_CTRL_V); return; }
+    if (ctrl && shift && k == 0x2E) { sc_push(SC_CTRL_SHIFT_C); return; }
+    if (!ext && k == 0x3C) { sc_push(SC_F2); return; }
+    if (ctrl) return;                                     /* other Ctrl+key combos: swallow */
     char c = 0;
-    if (sc == 0x48) c = K_UP; else if (sc == 0x50) c = K_DOWN; else if (sc == 0x4B) c = K_LEFT; else if (sc == 0x4D) c = K_RIGHT;
+    if (k == 0x48) c = K_UP; else if (k == 0x50) c = K_DOWN; else if (k == 0x4B) c = K_LEFT; else if (k == 0x4D) c = K_RIGHT;
     else if (!ext) {
-        c = shift ? kms[sc] : km[sc];
+        c = shift ? kms[k] : km[k];
         if (caps && c >= 'a' && c <= 'z') c = (char)(c - 32); else if (caps && c >= 'A' && c <= 'Z' && shift) c = (char)(c + 32);
     }
+    if (ext && k == 0x1C) c = '
+';                      /* keypad Enter */
     if (c) { kbuf[khead++] = c; }
 }
 static int haskey(void) { return khead != ktail; }

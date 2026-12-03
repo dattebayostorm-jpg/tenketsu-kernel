@@ -30,6 +30,8 @@ go() { # glide to an absolute point
 btn() { q "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"btn\",\"data\":{\"down\":$1,\"button\":\"left\"}}]}}"; sleep 0.12; }
 home() { for i in 1 2 3 4 5 6 7; do mv -200 -200; done; sleep 0.2; CX=0; CY=0; }   # slam into the corner: cancels any drift
 click() { home; go $1 $2; btn true; btn false; sleep 0.5; }
+rclick() { home; go $1 $2; q "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"right\"}}]}}"; sleep 0.12; q "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"right\"}}]}}"; sleep 0.5; }
+combo() { local ks=""; for k in "$@"; do ks="$ks{\"type\":\"qcode\",\"data\":\"$k\"},"; done; q "{\"execute\":\"send-key\",\"arguments\":{\"keys\":[${ks%,}],\"hold-time\":80}}"; sleep 0.4; }
 drag() { home; go $1 $2; btn true; go $3 $4; btn false; sleep 0.3; }
 
 # video recorder on the second QMP socket
@@ -89,6 +91,12 @@ launch snip; sleep 0.5; click 263 146; sleep 4; shot 41-snip
 launch browser; sleep 0.5; typ "https://example.com"; sleep 8; shot 46-https-example
 typ "https://en.wikipedia.org/wiki/India"; sleep 15; shot 47-https-wikipedia
 launch security; sleep 0.6; shot 42-security
+launch text; sleep 0.4; combo meta_l dot; sleep 0.8; shot 48-emoji; key esc
+combo meta_l d; sleep 0.6; shot 49-show-desktop
+rclick 600 400; sleep 0.6; shot 50-context-menu; key esc
+click 990 15; sleep 0.8; shot 51-notifications; key esc
+click 800 15; sleep 0.8; shot 52-quick-settings; key esc
+combo meta_l d; sleep 0.4; combo alt tab; sleep 0.6; shot 53-after-alttab
 launch disk; sleep 0.5; shot 43-disk
 launch backup; sleep 0.5; shot 44-backup
 launch timer; sleep 0.5; shot 45-timer

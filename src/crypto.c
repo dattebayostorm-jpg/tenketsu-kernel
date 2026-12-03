@@ -154,15 +154,17 @@ static void poly_init(Poly *p, const uint8_t key[32]) {
     for (int i = 0; i < 4; i++) p->s[i] = le32(key + 16 + i * 4);
     for (int i = 0; i < 5; i++) p->h[i] = 0;
 }
-static void poly_blocks(Poly *p, const uint8_t *m, uint32_t n) {   /* processes n bytes, zero-padding the last block to 16 */
+static void poly_blocks_x(Poly *p, const uint8_t *m, uint32_t n, int raw) {   /* raw: standard Poly1305 last-block rule; else zero-pad to 16 (AEAD) */
     uint32_t r0 = p->r[0], r1 = p->r[1], r2 = p->r[2], r3 = p->r[3], r4 = p->r[4];
     uint32_t s1 = r1 * 5, s2 = r2 * 5, s3 = r3 * 5, s4 = r4 * 5;
     uint32_t h0 = p->h[0], h1 = p->h[1], h2 = p->h[2], h3 = p->h[3], h4 = p->h[4];
     while (n) {
         uint8_t b[16]; uint32_t k = n < 16 ? n : 16;
         for (uint32_t i = 0; i < 16; i++) b[i] = i < k ? m[i] : 0;
+        uint32_t hib = 1u << 24;
+        if (raw && k < 16) { b[k] = 1; hib = 0; }
         h0 += (le32(b + 0)) & 0x3ffffff; h1 += (le32(b + 3) >> 2) & 0x3ffffff; h2 += (le32(b + 6) >> 4) & 0x3ffffff;
-        h3 += (le32(b + 9) >> 6) & 0x3ffffff; h4 += (le32(b + 12) >> 8) | (1 << 24);
+        h3 += (le32(b + 9) >> 6) & 0x3ffffff; h4 += (le32(b + 12) >> 8) | hib;
         uint64_t d0 = (uint64_t)h0 * r0 + (uint64_t)h1 * s4 + (uint64_t)h2 * s3 + (uint64_t)h3 * s2 + (uint64_t)h4 * s1;
         uint64_t d1 = (uint64_t)h0 * r1 + (uint64_t)h1 * r0 + (uint64_t)h2 * s4 + (uint64_t)h3 * s3 + (uint64_t)h4 * s2;
         uint64_t d2 = (uint64_t)h0 * r2 + (uint64_t)h1 * r1 + (uint64_t)h2 * r0 + (uint64_t)h3 * s4 + (uint64_t)h4 * s3;
@@ -178,6 +180,7 @@ static void poly_blocks(Poly *p, const uint8_t *m, uint32_t n) {   /* processes 
     }
     p->h[0] = h0; p->h[1] = h1; p->h[2] = h2; p->h[3] = h3; p->h[4] = h4;
 }
+static void poly_blocks(Poly *p, const uint8_t *m, uint32_t n) { poly_blocks_x(p, m, n, 0); }
 static void poly_final(Poly *p, uint8_t out[16]) {
     uint32_t h0 = p->h[0], h1 = p->h[1], h2 = p->h[2], h3 = p->h[3], h4 = p->h[4], c;
     c = h1 >> 26; h1 &= 0x3ffffff; h2 += c; c = h2 >> 26; h2 &= 0x3ffffff; h3 += c; c = h3 >> 26; h3 &= 0x3ffffff;
@@ -233,7 +236,7 @@ static void unhex(const char *h, uint8_t *o) { for (int i = 0; h[2 * i] && h[2 *
 static int memeq(const uint8_t *a, const uint8_t *b, int n) { for (int i = 0; i < n; i++) if (a[i] != b[i]) return 0; return 1; }
 static int crypto_ok = -1;
 static int crypto_selftest(void) {
-    uint8_t o[64], e[64], k[32], u[32];
+    uint8_t o[64], e[64], k[32], u[32]; int chacha_ok = 0;
     sha256((const uint8_t *)"abc", 3, o); unhex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", e);
     int sha_ok = memeq(o, e, 32);
     hmac((const uint8_t *)"key", 3, (const uint8_t *)"The quick brown fox jumps over the lazy dog", 43, o);
@@ -243,12 +246,12 @@ static int crypto_selftest(void) {
     x25519(o, k, u); unhex("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552", e); int x_ok = memeq(o, e, 32);
     /* RFC 8439 2.5.2 Poly1305 */
     unhex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", k);
-    { Poly P; poly_init(&P, k); const char *msg = "Cryptographic Forum Research Group"; poly_blocks(&P, (const uint8_t *)msg, 34); poly_final(&P, o); }
+    { Poly P; poly_init(&P, k); const char *msg = "Cryptographic Forum Research Group"; poly_blocks_x(&P, (const uint8_t *)msg, 34, 1); poly_final(&P, o); }
     unhex("a8061dc1305136c6c22b8baf0c0127a9", e); int poly_ok = memeq(o, e, 16);
     /* RFC 8439 2.4.2 ChaCha20 */
     for (int i = 0; i < 32; i++) k[i] = (uint8_t)i;
-    { uint8_t nn[12]; unhex("000000000000004a00000000", nn); uint8_t m[16]; for (int i = 0; i < 16; i++) m[i] = 0; chacha_xor(k, 1, nn, m, 16); unhex("224f51f3401bd9e12fde276fb8631ded", e); poly_ok &= 1; sha_ok &= 1; crypto_ok = memeq(m, e, 16); }
-    int all = sha_ok && hmac_ok && x_ok && poly_ok && crypto_ok;
-    crypto_ok = all;
-    return (sha_ok ? 1 : 0) | (hmac_ok ? 2 : 0) | (x_ok ? 4 : 0) | (poly_ok ? 8 : 0) | (crypto_ok ? 16 : 0);
+    { uint8_t nn[12]; unhex("000000000000004a00000000", nn); uint8_t m[16]; for (int i = 0; i < 16; i++) m[i] = 0; chacha_xor(k, 1, nn, m, 16); unhex("224f51f3401bd9e12fde276fb8631ded", e); chacha_ok = memeq(m, e, 16); }
+    int mask = (sha_ok ? 1 : 0) | (hmac_ok ? 2 : 0) | (x_ok ? 4 : 0) | (poly_ok ? 8 : 0) | (chacha_ok ? 16 : 0);
+    crypto_ok = mask == 31;
+    return mask;
 }

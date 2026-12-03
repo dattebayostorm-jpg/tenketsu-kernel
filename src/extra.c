@@ -31,6 +31,7 @@ static void wx_fetch(void) {
     }
     if (f < 8 && n) { wx_f[f][n] = 0; f++; }
     wx_ok = f >= 4; if (!wx_ok) scpy(wx_err, "Unknown city, try another name", 64);
+    if (wx_ok) { scpy(weather_line, wx_f[0], 64); scat(weather_line, "  "); scat(weather_line, wx_f[2]); scat(weather_line, "  "); scat(weather_line, wx_f[1]); weather_ok = 1; }
     wx_busy = 0;
 }
 static void weather_open(void) { if (!wx_ok) wx_fetch(); }
@@ -88,6 +89,7 @@ static void snap_take(void) {                       /* called by the desktop rig
 static void snip_open(void) { }
 static void snip_draw(int x, int y, int w, int h) {
     button(x + 12, y + 10, 170, 30, snap_wait ? "Taking in 3 s..." : "New screenshot", 1);
+    if (nsnap) button(x + w - 170, y + 10, 158, 30, "Set as wallpaper", 0);
     if (snap_wait) { char b[8]; num_str(3 - (ticks - snap_t) / 100, b); ftext(x + 196, y + 15, b, ACC, &F_UIB); }
     ftext(x + 230, y + 16, "The window hides itself, waits 3 s, then captures the screen", C_DIM, &F_SM);
     int px = x + 12, py = y + 50, pw = w - 24, ph = h - 130;
@@ -105,9 +107,9 @@ static void snip_draw(int x, int y, int w, int h) {
     }
 }
 static void snip_mouse(int lx, int ly, int kind, int w, int h) {
-    (void)w;
     if (kind != 1) return;
     if (inr(lx, ly, 12, 10, 170, 30) && !snap_wait) { snap_wait = 1; snap_t = ticks; return; }
+    if (nsnap && inr(lx, ly, w - 170, 10, 158, 30)) { set_custom_wallpaper(snaps[snap_sel], FW, FH, FW); return; }
     for (int i = 0; i < nsnap; i++) if (inr(lx, ly, 12 + i * 120, h - 72, 80, 60)) snap_sel = i;
 }
 
