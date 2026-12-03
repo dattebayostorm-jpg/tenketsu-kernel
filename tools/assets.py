@@ -550,18 +550,22 @@ def wallpaper(seed, top, bottom, blobs, bands):
     return im, blur
 
 
-WALLS = [
-    wallpaper(7, "#04060F", "#140A2E",
+ART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "art")
+def art_wall(name):
+    im = Image.open(os.path.join(ART, name)).convert("RGB").resize((W, H), Image.LANCZOS)
+    return im, im.filter(ImageFilter.GaussianBlur(26))
+WALLS = []
+for nm in ("wall_tenketsu.png", "wall_city.png", "wall_space.png"):
+    if os.path.exists(os.path.join(ART, nm)): WALLS.append(art_wall(nm))
+WALLS.append(wallpaper(7, "#04060F", "#140A2E",
               [(0.72, 0.3, 0.34, 0.36, "#0EA5E9", 120), (0.22, 0.85, 0.36, 0.32, "#7C3AED", 130), (0.9, 0.9, 0.2, 0.2, "#DB2777", 70)],
-              [("#22D3EE", 150, 0.42, 60, 0.3, 46), ("#A78BFA", 120, 0.5, 70, 1.7, 36), ("#34D399", 70, 0.36, 50, 2.6, 26)]),
-    wallpaper(11, "#0A0612", "#2A0F1F",
-              [(0.3, 0.35, 0.36, 0.34, "#F97316", 120), (0.78, 0.75, 0.36, 0.34, "#DB2777", 130), (0.6, 0.15, 0.25, 0.2, "#FACC15", 60)],
-              [("#FB923C", 140, 0.55, 55, 0.9, 44), ("#F472B6", 110, 0.62, 65, 2.2, 34)]),
-]
+              [("#22D3EE", 150, 0.42, 60, 0.3, 46), ("#A78BFA", 120, 0.5, 70, 1.7, 36), ("#34D399", 70, 0.36, 50, 2.6, 26)]))
+while len(WALLS) < 4: WALLS.append(WALLS[-1])
+WALLS = WALLS[:4]
 for i, (im, blur) in enumerate(WALLS):
     open(os.path.join(OUT_DIR, "wall%d.raw" % i), "wb").write(im.tobytes("raw", "BGRX"))
     open(os.path.join(OUT_DIR, "wall%db.raw" % i), "wb").write(blur.tobytes("raw", "BGRX"))
-    img("THUMB%d" % i, im.resize((168, 126), Image.LANCZOS))
+    img("THUMB%d" % i, im.resize((120, 90), Image.LANCZOS))
 
 open(OUT_H, "w").write("\n".join(out) + "\n")
 print("assets: %s, %d lines, fonts=%s" % (OUT_H, len(out), FAMILY))

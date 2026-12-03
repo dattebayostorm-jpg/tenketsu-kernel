@@ -4,7 +4,8 @@
  */
 #include "assets.h"
 
-extern const uint8_t _binary_wall0_raw_start[], _binary_wall0b_raw_start[], _binary_wall1_raw_start[], _binary_wall1b_raw_start[];
+extern const uint8_t _binary_wall0_raw_start[], _binary_wall0b_raw_start[], _binary_wall1_raw_start[], _binary_wall1b_raw_start[],
+    _binary_wall2_raw_start[], _binary_wall2b_raw_start[], _binary_wall3_raw_start[], _binary_wall3b_raw_start[];
 
 /* ================================================================== graphics engine */
 static uint32_t *fb, *bb, *tgt;
@@ -179,10 +180,10 @@ static void beep_on(uint32_t hz) { if (hz < 20) hz = 20; uint32_t d = 1193180 / 
 static void beep_off(void) { outb(0x61, (uint8_t)(inb(0x61) & 0xFC)); }
 
 /* wallpapers */
-#define NWALL 2
+#define NWALL 4
 static const uint32_t *WALLS[NWALL], *BLURS[NWALL];
-static const Img *WALL_THUMB[NWALL] = { &IMG_THUMB0, &IMG_THUMB1 };
-static const char *const WALL_NAME[NWALL] = { "Aurora", "Sunset" };
+static const Img *WALL_THUMB[NWALL] = { &IMG_THUMB0, &IMG_THUMB1, &IMG_THUMB2, &IMG_THUMB3 };
+static const char *const WALL_NAME[NWALL] = { "Tenketsu", "Neon City", "Deep Space", "Aurora" };
 static int wall_idx;
 static const uint32_t ACCENTS[6] = { 0x22D3EE, 0xA78BFA, 0xF472B6, 0xFB923C, 0x4ADE80, 0x60A5FA };
 static void set_wallpaper(int i) { if (i < 0 || i >= NWALL) return; wall_idx = i; wallp = WALLS[i]; blurp = BLURS[i]; }
@@ -282,6 +283,7 @@ static void aicon(int a, int kind, int x, int y, unsigned alpha) {   /* kind 0 =
     const Font *f = kind == 0 ? &F_SM : kind == 1 ? &F_TITLE : &F_MID;
     ftc(x + s / 2, y + (s - f->h) / 2, g, 0xFFFFFF, f);
 }
+#include "ui_fx.c"
 #include "apps2.c"
 #include "apps3.c"
 #include "net.c"
@@ -708,10 +710,10 @@ static void set_draw(int x, int y, int w, int h) {
     for (int i = 0; i < 6; i++) { int cx = x + 34 + i * 46, cy = y + 52; aadisc(cx, cy, 15, ACCENTS[i], 255); if (ACC == ACCENTS[i]) { rstroke(cx - 20, cy - 20, 40, 40, 20, 0xFFFFFF, 220); } }
     ftext(x + 18, y + 86, "Wallpaper", C_TXT, &F_UIB);
     for (int i = 0; i < NWALL; i++) {
-        int tx = x + 18 + i * 188, ty = y + 112;
+        int tx = x + 18 + i * 128, ty = y + 112;
         blit(WALL_THUMB[i], tx, ty, 255);
-        rstroke(tx - 3, ty - 3, 174, 132, 8, i == wall_idx ? ACC : 0xFFFFFF, i == wall_idx ? 255 : 40);
-        ftext(tx, ty + 132, WALL_NAME[i], i == wall_idx ? C_TXT : C_DIM, &F_UI);
+        rstroke(tx - 3, ty - 3, 126, 96, 8, i == wall_idx ? ACC : 0xFFFFFF, i == wall_idx ? 255 : 40);
+        ftext(tx, ty + 98, WALL_NAME[i], i == wall_idx ? C_TXT : C_DIM, &F_SM);
     }
     ftext(x + 18, y + 290, "Dock magnification", C_TXT, &F_UI);
     int sx0 = x + w - 76, sy0 = y + 288;
@@ -725,7 +727,7 @@ static void set_draw(int x, int y, int w, int h) {
 static void set_mouse(int lx, int ly, int kind, int w) {
     if (kind != 1) return;
     for (int i = 0; i < 6; i++) if (inr(lx, ly, 34 + i * 46 - 18, 52 - 18, 36, 36)) ACC = ACCENTS[i];
-    for (int i = 0; i < NWALL; i++) if (inr(lx, ly, 18 + i * 188, 112, 168, 150)) set_wallpaper(i);
+    for (int i = 0; i < NWALL; i++) if (inr(lx, ly, 18 + i * 128, 112, 120, 112)) set_wallpaper(i);
     if (inr(lx, ly, w - 76, 288, 50, 26)) dock_mag = !dock_mag;
 }
 
@@ -853,6 +855,7 @@ static void open_app(int a) {
     if (W[a].open) { raise_app(a); return; }
     if (!W[a].w) win_geometry(a);
     W[a].open = 1; W[a].min = 0; Z[NZ++] = a; app_open_cb(a);
+    fx_window_open(W[a].x, W[a].y, W[a].w, W[a].h);
 }
 static void close_app(int a) {
     if (!W[a].open) return;
@@ -1017,6 +1020,7 @@ static void draw_lock(int off) {
     glass(px, py, pw, 40, 20, 0xFFFFFF, 40, 255); rstroke(px, py, pw, 40, 20, 0xFFFFFF, 80);
     ftc(FW / 2, py + (40 - F_UI.h) / 2, "Click or press any key to unlock", C_TXT, &F_UI);
     ftc(FW / 2, dy + FH - 36, "Tenketsu OS - written from scratch", 0xCBD5E1, &F_SM);
+    if (!off) fx_lock_particles();
 }
 static void draw_toast(void) {
     if (!toast_t) return;
@@ -1034,6 +1038,7 @@ static void draw_toast(void) {
 static int drag_app = -1, drag_dx, drag_dy, cap_app = -1, prev_l, prev_r;
 static void unlock(void) { if (!unlocking && locked) { unlocking = 1; unlock_t = ticks; } }
 static void on_press(int x, int y) {
+    fx_click_ripple(x, y);
     if (locked) { unlock(); return; }
     if (launcher) { launcher_click(x, y); return; }
     if (slides_present && W[A_SLIDES].open) { raise_app(A_SLIDES); app_mouse(A_SLIDES, x - W[A_SLIDES].x - 1, y - W[A_SLIDES].y - TITLEH - 1, 1, W[A_SLIDES].w - 2, W[A_SLIDES].h - TITLEH - 2); return; }
@@ -1112,17 +1117,8 @@ static void panic_screen(const char *msg, uint32_t err) {
     set_color(WHITE, RED); puts("\n Tenketsu OS stopped: "); puts(msg); puts(" (error "); puthex(err); puts(") \n");
 }
 static void splash(void) {
-    static const char *const STEPS[] = { "memory segments", "interrupts", "timer", "keyboard", "mouse", "graphics", "file system", "desktop" };
-    for (int i = 0; i <= 8; i++) {
-        set32(bb, 0x05070D, (uint32_t)(FW * FH));
-        unsigned a = (unsigned)(i * 255 / 8); if (a < 60) a = 60;
-        blit(&IMG_LOGO120, FW / 2 - 66, FH / 2 - 150, a);
-        ftc(FW / 2, FH / 2 + 4, "Tenketsu", 0xFFFFFF, &F_TITLE);
-        rrect(FW / 2 - 110, FH / 2 + 60, 220, 6, 3, 0x1E293B, 255);
-        rrect(FW / 2 - 110, FH / 2 + 60, 220 * i / 8 < 6 ? 6 : 220 * i / 8, 6, 3, ACC, 255);
-        ftc(FW / 2, FH / 2 + 80, i < 8 ? STEPS[i] : "ready", C_FAINT, &F_SM);
-        flip(); sleep_ms(220);
-    }
+    fx_boot_sound();
+    for (int i = 0; i <= 40; i++) { fx_boot_frame(i, 40); flip(); uint32_t t0 = ticks; while (ticks - t0 < 6) { fx_tick(); __asm__ volatile("hlt"); } }
 }
 
 static void desktop(void) {
@@ -1132,6 +1128,8 @@ static void desktop(void) {
     cpu_detect();
     WALLS[0] = (const uint32_t *)_binary_wall0_raw_start; BLURS[0] = (const uint32_t *)_binary_wall0b_raw_start;
     WALLS[1] = (const uint32_t *)_binary_wall1_raw_start; BLURS[1] = (const uint32_t *)_binary_wall1b_raw_start;
+    WALLS[2] = (const uint32_t *)_binary_wall2_raw_start; BLURS[2] = (const uint32_t *)_binary_wall2b_raw_start;
+    WALLS[3] = (const uint32_t *)_binary_wall3_raw_start; BLURS[3] = (const uint32_t *)_binary_wall3b_raw_start;
     set_wallpaper(0);
     bb = kmalloc((uint32_t)(FW * FH * 4)); tgt = bb;
     ext_register(EXT_EXTRA, (int)(sizeof(EXT_EXTRA) / sizeof(EXT_EXTRA[0])));
@@ -1161,7 +1159,8 @@ static void desktop(void) {
         if (prev_l && (mbtn & 1) && mmoved) on_drag(mx, my);
         if (want_open >= 0) { open_app(want_open); want_open = -1; }
         for (int a = 0; a < NAPP; a++) if (W[a].open) app_tick(a);
-        if (unlocking && ticks - unlock_t >= 30) { unlocking = 0; locked = 0; toast_t = ticks; }
+        fx_tick();
+        if (unlocking && ticks - unlock_t >= 30) { unlocking = 0; locked = 0; toast_t = ticks; fx_notify_sound(); }
         if (ticks - fps_t >= 100) { fps = frames; frames = 0; fps_t = ticks; for (int i = 0; i < 59; i++) fps_hist[i] = fps_hist[i + 1]; fps_hist[59] = fps; }
         if (mmoved || ticks - last >= 3) {
             mmoved = 0; last = ticks;
@@ -1170,6 +1169,7 @@ static void desktop(void) {
                 cpy32(bb, wallp, (uint32_t)(FW * FH));
                 draw_widget();
                 for (int i = 0; i < NZ; i++) if (!W[Z[i]].min && !(Z[i] == A_SNIP && snap_wait)) draw_window(Z[i]);
+                fx_draw_window_anims();
                 draw_dock();
                 draw_topbar();
                 draw_toast();
@@ -1177,6 +1177,7 @@ static void desktop(void) {
                 if (slides_present && W[A_SLIDES].open) slides_draw_present();
                 if (unlocking) { uint32_t t = ticks - unlock_t; int off = (int)(t * t * FH / 900); if (off < FH) draw_lock(off); }
             }
+            fx_draw_ripples();
             if (snap_due()) snap_take();
             blit(&IMG_CURSOR, mx - 1, my - 1, 255);
             flip(); frames++;
