@@ -1020,7 +1020,7 @@ static void netinfo_lookup(void) {
     netinfo_dns_ok = 1;
 }
 
-static void netinfo_speed(void) {
+static void netinfo_run_speed(void) {
     uint32_t t0, dt;
     int n, kb, kbs;
     char a[12], b[12];
@@ -1137,7 +1137,7 @@ static void netinfo_mouse(int lx, int ly, int kind) {
     cy += 108;
     if (inr(lx, ly, 520 - pad - 110, cy + 20, 100, 28)) {
         netinfo_focus = 0;
-        netinfo_speed();
+        netinfo_run_speed();
         return;
     }
 
