@@ -1,7 +1,7 @@
 # Tenketsu OS build: make -> build/tenketsu.kernel, make iso -> tenketsu-kernel.iso, make run -> QEMU
-CFLAGS = -m64 -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mcmodel=small -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast -std=gnu11 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -nostdlib -O2 -Wall -Wextra -Wno-misleading-indentation -Isrc
+CFLAGS = -m64 -march=x86-64 -mtune=generic -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mcmodel=small -Wno-pointer-to-int-cast -Wno-int-to-pointer-cast -std=gnu11 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -nostdlib -O2 -Wall -Wextra -Wno-misleading-indentation -Isrc
 ASFLAGS = --64
-UCFLAGS = -m32 -std=gnu11 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -nostdlib -O2 -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns -Wall -Wno-unused-function
+UCFLAGS = -m32 -march=i686 -std=gnu11 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -nostdlib -O2 -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns -Wall -Wno-unused-function
 LIBGCC := $(shell gcc -m64 -print-libgcc-file-name)
 LIBGCC32 := $(shell gcc -m32 -print-libgcc-file-name)
 LINUXBINS = build/linux/hello.o build/linux/primes.o build/linux/countdown.o
