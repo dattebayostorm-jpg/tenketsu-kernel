@@ -51,7 +51,7 @@ build on every change (our CI already does this - keep growing it).
 - [x] Switch to 64-bit (x86-64) - long mode, 32-bit Linux + Windows programs in compatibility mode
 - [x] Paging: each program gets its own protected memory (kernel-only pages, demand-paged heap/stack, pages freed on exit, poke test)
 - [x] Real memory manager: kernel heap with free + physical page frame allocator (self-test at boot)
-- [ ] Multitasking: processes and threads, desktop stays live while programs run
+- [x] Multitasking: programs are pre-empted tasks (own kernel stack + address space), desktop stays live, sleep without CPU, background (&), tasks/kill/Ctrl+C; threads inside one program: not yet
 - [ ] File system layer: folders, big files, FAT32 (USB sticks)
 
 ## Milestone 2 - Boots on a real laptop (Alienware first)
