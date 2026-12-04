@@ -106,7 +106,7 @@ launch terminal; typ clear; typ linux; typ "./hello"; typ "./primes"; typ "./cou
 launch terminal; typ clear; typ "msgbox.exe"; sleep 1; shot 69-msgbox-first
 typ clear; typ exe; typ "hello.exe one two"; sleep 1; shot 66-windows-exe
 typ clear; typ "bench.exe"; sleep 2; shot 67-windows-bench
-typ clear; typ "notes.exe"; typ "msgbox.exe"; sleep 1; shot 68-windows-files-msgbox
+typ clear; typ "notes.exe"; typ "msgbox.exe"; typ stack; sleep 1; shot 68-windows-files-msgbox
 launch terminal; typ clear; typ "ls | grep txt | sort"; typ "set name=Tenketsu"; typ 'echo hello from $name > hi.txt'; typ "cat hi.txt"; typ "ps"; typ "uname"; shot 57-tsh2
 typ "passwd tenketsu123"; typ "setname Udith"; sleep 0.5; combo meta_l l; sleep 1.2; shot 58-lock-password
 typ "wrongpass"; sleep 0.4; shot 59-wrong-password

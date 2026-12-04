@@ -327,6 +327,10 @@ struct mb_info {
 } __attribute__((packed));
 extern char kernel_end[];
 static uint32_t heap, heap_start, mem_total_kb;
+extern uint8_t stack_bottom[];
+/* fill the unused part of the kernel stack with a pattern so we can measure the deepest use */
+static void stack_guard_init(void) { uint8_t *sp; __asm__ volatile("mov %%esp, %0" : "=r"(sp)); for (uint8_t *p = stack_bottom; p < sp - 256; p++) *p = 0x5A; }
+static uint32_t stack_used(void) { uint32_t i = 0; while (i < 1048576 && stack_bottom[i] == 0x5A) i++; return 1048576 - i; }
 static void *kmalloc(uint32_t n) { heap = (heap + 15) & ~15u; void *p = (void *)heap; heap += n; return p; }
 
 /* ------------------------------------------------------------------ the shell (tsh): works in text mode and in the Terminal app */

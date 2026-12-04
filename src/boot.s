@@ -16,8 +16,9 @@
 
 .section .bss
 .align 16
+.global stack_bottom
 stack_bottom:
-.skip 65536
+.skip 1048576              /* 1 MB kernel stack (64 KB overflowed into .data) */
 stack_top:
 
 .section .text

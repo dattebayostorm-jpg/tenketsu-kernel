@@ -1539,6 +1539,7 @@ void kmain(uint32_t magic, struct mb_info *mb) {
     int ok = magic == 0x2BADB002;
     mem_total_kb = (ok && (mb->flags & 1)) ? mb->mem_upper + 1024 : 0;
     heap = heap_start = ((uint32_t)kernel_end + 0xFFF) & ~0xFFFu;
+    stack_guard_init();
     if (ok && (mb->flags & (1 << 12)) && mb->fb_type == 1 && mb->fb_bpp == 32 && mb->fb_addr < 0xFFFFFFFFull) {
         fb = (uint32_t *)(uint32_t)mb->fb_addr; FW = (int)mb->fb_width; FH = (int)mb->fb_height; FPITCH = (int)(mb->fb_pitch / 4);
         desktop();

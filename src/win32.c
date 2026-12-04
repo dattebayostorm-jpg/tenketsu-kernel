@@ -749,6 +749,7 @@ static int win_cmd(char *line) {
         puts("  Run one by typing its name. Get more:  install https://.../program.exe\n");
         return 1;
     }
+    if (kstreq(line, "stack")) { puts("  deepest kernel stack use: "); putu(stack_used() / 1024); puts(" KB of 1024 KB\n"); dbgn("kernel stack used (bytes): ", stack_used()); return 1; }
     if (kstarts(line, "install ")) {
         const char *url = line + 8; while (*url == ' ') url++;
         int L = (int)kstrlen(url); const char *nm = url + L; while (nm > url && nm[-1] != '/') nm--;
