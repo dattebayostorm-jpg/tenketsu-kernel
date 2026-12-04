@@ -113,3 +113,42 @@ high contrast, voice typing · [ ] drag and drop between apps · [ ] widgets
 
 **System tools:** [x] terminal + shell · [x] task manager · [x] settings / control panel · [ ] installer to disk ·
 [ ] recovery mode + safe mode · [ ] backup/restore to USB · [ ] system restore points · [ ] diagnostics / hardware info · [ ] OTA updates
+
+## Every small thing (the details that make an OS feel finished)
+**Keyboard shortcuts:** [x] Win (launcher) · [x] Win+D · [x] Win+E · [x] Win+L · [x] Win+. emoji · [x] Win+V clipboard ·
+[x] Win+arrows snap · [x] Alt+Tab / Alt+Shift+Tab · [x] Alt+F4 · [x] Ctrl+Alt+Del · [x] PrtSc · [x] Win+I · [x] Win+A · [x] Win+N ·
+[x] Win+Plus/Minus magnifier · [x] Win+Ctrl+O on-screen keyboard · [x] F2 rename · [ ] Win+Shift+S snip region · [ ] Win+Tab task view ·
+[ ] Win+Ctrl+D/arrows virtual desktops · [ ] Win+1..9 open pinned app · [ ] Win+R run box · [ ] Win+X power menu · [ ] Win+K cast ·
+[ ] Win+P projector mode · [ ] Win+H voice typing · [ ] Win+M minimize all · [ ] Ctrl+Shift+Esc task manager · [ ] Win+Pause about ·
+[ ] Alt+Space window menu · [ ] Ctrl+scroll zoom everywhere · [ ] Ctrl+Backspace word delete · [ ] Shift+Delete skip bin ·
+[ ] Ctrl+Shift+N new folder · [ ] F5 refresh · [ ] F11 full screen · [ ] media keys (play/pause/next) · [ ] volume + brightness keys
+**Text everywhere:** [~] copy/cut/paste/undo · [ ] redo (Ctrl+Y) in every app · [ ] double-click selects word, triple-click line ·
+[ ] Shift+arrows select · [ ] Ctrl+arrows jump words · [ ] Home/End/PageUp/PageDown · [ ] right-click Cut/Copy/Paste menu ·
+[ ] spell check (English + Hindi + Telugu) · [ ] autocorrect · [ ] text prediction · [ ] caps lock indicator · [ ] IME for Indian scripts
+**Mouse + windows:** [x] drag, resize corner, double-click title maximize · [x] shake to minimize · [x] show-desktop corner ·
+[ ] resize from every edge · [ ] snap layouts on hover of maximize · [ ] snap assist (pick 2nd window) · [ ] window previews on dock hover ·
+[ ] minimize/restore animations · [ ] middle-click closes · [ ] scroll on volume icon changes volume · [ ] cursor themes + sizes ·
+[ ] mouse speed / natural scrolling / left-handed settings · [ ] touchpad gestures (3-finger swipe, pinch zoom)
+**Taskbar / dock:** [x] pinned apps · [x] running dots · [ ] pin/unpin by right-click · [ ] drag to reorder · [ ] badge counts ·
+[ ] progress on icon (downloads) · [ ] jump lists (recent files per app) · [ ] auto-hide · [ ] position (bottom/left/right) ·
+[ ] system tray icons · [ ] calendar flyout on clock click · [ ] seconds on clock option
+**Notifications:** [x] toasts · [x] notification centre · [x] Do Not Disturb · [ ] focus sessions timer · [ ] per-app notification settings ·
+[ ] reply from notification · [ ] sounds per event · [ ] notification history persists after restart
+**Quick settings:** [x] panel · [x] night light (+auto schedule) · [ ] volume slider with output picker · [ ] brightness slider ·
+[ ] battery % + saver mode · [ ] airplane mode · [ ] hotspot · [ ] Bluetooth toggle · [ ] screen rotation lock · [ ] cast · [ ] edit tiles
+**Files:** [x] delete to bin, F2 rename · [ ] folders + breadcrumbs · [ ] tabs · [ ] grid/list/details views · [ ] sort + group ·
+[ ] thumbnails for images · [ ] preview pane · [ ] file properties (size, dates) · [ ] copy progress + pause · [ ] undo delete/move ·
+[ ] zip / unzip · [ ] favourites / quick access · [ ] recent files · [ ] open with... · [ ] default apps per file type · [ ] drag to dock
+**Personalization:** [x] wallpapers, accent colour, accent from wallpaper · [x] custom picture as wallpaper · [ ] wallpaper slideshow ·
+[ ] light/dark mode switch (all apps) · [ ] transparency toggle · [ ] lock screen picture · [ ] user account picture · [ ] font size ·
+[ ] sound themes · [ ] startup sound toggle · [ ] screensaver choice + timeout ([x] screensaver exists)
+**Time + region:** [x] clock · [ ] set date/time + timezone · [ ] sync time from internet (NTP) · [ ] 12/24 hour · [ ] date formats ·
+[ ] region + language settings · [ ] Indian calendar (Saka) + festivals in calendar · [ ] world clocks ([x] app exists)
+**Power:** [x] shutdown, restart, lock · [ ] sleep + wake · [ ] hibernate · [ ] lid close action · [ ] power button action ·
+[ ] battery health · [ ] low battery warning · [ ] screen off timeout · [ ] scheduled shutdown
+**Sound:** [ ] volume mixer per app · [ ] output/input device picker · [ ] mic level meter · [ ] mono audio · [ ] system sounds
+**Accounts:** [x] password · [x] set name · [ ] PIN · [ ] picture password · [ ] multiple users + switch user · [ ] guest account ·
+[ ] parental controls · [ ] password reset hint / recovery key
+**Help + polish:** [x] tips app · [ ] first-run tour · [ ] "What's new" after updates · [ ] search everything (apps, files, settings) from launcher ·
+[ ] calculator in launcher search · [ ] error dialogs with "copy details" · [ ] "not responding" detection with Wait/Close ·
+[ ] crash reports saved to a file · [ ] storage sense (clean temp files) · [ ] about page with hardware + version
