@@ -48,9 +48,9 @@ never lost (journaling, crash-safe saves), updates that can be rolled back, and 
 build on every change (our CI already does this - keep growing it).
 
 ## Milestone 1 - Solid core
-- [ ] Switch to 64-bit (x86-64)
+- [x] Switch to 64-bit (x86-64) - long mode, 32-bit Linux + Windows programs in compatibility mode
 - [ ] Paging: each program gets its own protected memory
-- [ ] Real memory manager (free memory, not just allocate)
+- [x] Real memory manager: kernel heap with free + physical page frame allocator (self-test at boot)
 - [ ] Multitasking: processes and threads, desktop stays live while programs run
 - [ ] File system layer: folders, big files, FAT32 (USB sticks)
 
@@ -107,7 +107,7 @@ DirectX games, and running every Windows app. For those, the Debian-based Tenket
 ## Everything a full OS has - the complete inventory (Claude owns this list)
 Not waiting to be told: this is every part a real desktop OS needs. [x] done, [~] partial, [ ] to build.
 
-**Kernel core:** [~] 64-bit boot · [ ] paging + per-process memory · [ ] physical memory manager · [ ] kernel heap with free ·
+**Kernel core:** [x] 64-bit boot · [ ] paging + per-process memory · [x] physical memory manager · [x] kernel heap with free ·
 [ ] processes + threads + scheduler · [ ] mutexes, semaphores, wait queues · [ ] timers (APIC/HPET), high-res clock ·
 [ ] SMP (all CPU cores) · [~] system call layer · [ ] signals / process kill · [ ] pipes + shared memory between programs ·
 [~] crash handling (user programs: done) · [ ] kernel logs (dmesg) · [ ] power management (sleep, hibernate, CPU frequency)
