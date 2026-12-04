@@ -47,12 +47,12 @@ What makes an OS trustworthy is mostly invisible: stable interfaces that never b
 never lost (journaling, crash-safe saves), updates that can be rolled back, and a testing machine that runs every
 build on every change (our CI already does this - keep growing it).
 
-## Milestone 1 - Solid core
+## Milestone 1 - Solid core  (DONE 4 Dec 2026, except threads inside one program)
 - [x] Switch to 64-bit (x86-64) - long mode, 32-bit Linux + Windows programs in compatibility mode
 - [x] Paging: each program gets its own protected memory (kernel-only pages, demand-paged heap/stack, pages freed on exit, poke test)
 - [x] Real memory manager: kernel heap with free + physical page frame allocator (self-test at boot)
 - [x] Multitasking: programs are pre-empted tasks (own kernel stack + address space), desktop stays live, sleep without CPU, background (&), tasks/kill/Ctrl+C; threads inside one program: not yet
-- [x] File system: TKFS2 on disk - folders, files up to 4 GB, inode table, block bitmap, cache; /home mirrors the apps; cd/pwd/mkdir/tree/cp/mv/df  (FAT32 for USB sticks: next)
+- [x] File system: TKFS2 on disk - folders, files up to 4 GB, inode table, block bitmap, cache; /home mirrors the apps; cd/pwd/mkdir/tree/cp/mv/df; FAT32 reader at /usb (long names, folders, copy into TKFS2), read-only
 
 ## Milestone 2 - Boots on a real laptop (Alienware first)
 - [ ] UEFI native-resolution screen
@@ -112,7 +112,7 @@ Not waiting to be told: this is every part a real desktop OS needs. [x] done, [~
 [ ] SMP (all CPU cores) · [~] system call layer · [ ] signals / process kill · [ ] pipes + shared memory between programs ·
 [~] crash handling (user programs: done) · [ ] kernel logs (dmesg) · [ ] power management (sleep, hibernate, CPU frequency)
 
-**Storage:** [x] own disk format (TKFS2) · [~] file system with folders + timestamps (permissions: not yet) · [ ] FAT32 · [ ] exFAT ·
+**Storage:** [x] own disk format (TKFS2) · [~] file system with folders + timestamps (permissions: not yet) · [~] FAT32 (read) · [ ] exFAT ·
 [ ] NTFS read · [ ] ext4 read · [ ] disk partitions (GPT/MBR) · [ ] disk cache · [ ] journaling (no corruption on power loss) ·
 [ ] file encryption · [ ] trash/recovery ([~] Recycle Bin) · [ ] file search index
 
