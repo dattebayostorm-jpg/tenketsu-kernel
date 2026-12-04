@@ -8,6 +8,7 @@
 #define ATA_IO 0x1F0
 #define ATA_CTL 0x3F6
 static int stor_ok;
+static int ata_drv;                                   /* 0 = first disk (Tenketsu), 1 = second disk (e.g. FAT32) */
 static uint32_t stor_sectors;
 static char stor_status[64] = "no disk";
 static uint32_t fs_sum_saved; static uint32_t fs_check_t; static uint32_t stor_saves;
@@ -21,7 +22,7 @@ static int ata_wait(int drq) {
     return 0;
 }
 static int ata_identify(void) {
-    outb(ATA_IO + 6, 0xA0); for (int i = 0; i < 4; i++) (void)inb(ATA_CTL);
+    outb(ATA_IO + 6, (uint8_t)(0xA0 | (ata_drv << 4))); for (int i = 0; i < 4; i++) (void)inb(ATA_CTL);
     outb(ATA_IO + 2, 0); outb(ATA_IO + 3, 0); outb(ATA_IO + 4, 0); outb(ATA_IO + 5, 0);
     outb(ATA_IO + 7, 0xEC);
     if (inb(ATA_IO + 7) == 0) return 0;            /* no drive */
@@ -34,7 +35,7 @@ static int ata_identify(void) {
 }
 static int ata_rw(uint32_t lba, uint8_t *buf, int write) {
     if (!ata_wait(0)) return 0;
-    outb(ATA_IO + 6, (uint8_t)(0xE0 | ((lba >> 24) & 0x0F)));
+    outb(ATA_IO + 6, (uint8_t)(0xE0 | (ata_drv << 4) | ((lba >> 24) & 0x0F)));
     outb(ATA_IO + 2, 1); outb(ATA_IO + 3, (uint8_t)lba); outb(ATA_IO + 4, (uint8_t)(lba >> 8)); outb(ATA_IO + 5, (uint8_t)(lba >> 16));
     outb(ATA_IO + 7, write ? 0x30 : 0x20);
     if (!ata_wait(1)) return 0;
@@ -46,7 +47,7 @@ static int ata_rw(uint32_t lba, uint8_t *buf, int write) {
 /* several sectors in one command (no cache flush per sector: that made every write very slow) */
 static int ata_rw_n(uint32_t lba, uint8_t *buf, int count, int write) {
     if (!ata_wait(0)) return 0;
-    outb(ATA_IO + 6, (uint8_t)(0xE0 | ((lba >> 24) & 0x0F)));
+    outb(ATA_IO + 6, (uint8_t)(0xE0 | (ata_drv << 4) | ((lba >> 24) & 0x0F)));
     outb(ATA_IO + 2, (uint8_t)count); outb(ATA_IO + 3, (uint8_t)lba); outb(ATA_IO + 4, (uint8_t)(lba >> 8)); outb(ATA_IO + 5, (uint8_t)(lba >> 16));
     outb(ATA_IO + 7, write ? 0x30 : 0x20);
     uint16_t *w = (uint16_t *)buf;
@@ -58,7 +59,7 @@ static int ata_rw_n(uint32_t lba, uint8_t *buf, int count, int write) {
     if (write) ata_wait(0);
     return 1;
 }
-static void ata_flush(void) { if (!ata_wait(0)) return; outb(ATA_IO + 6, 0xE0); outb(ATA_IO + 7, 0xE7); ata_wait(0); }
+static void ata_flush(void) { if (!ata_wait(0)) return; outb(ATA_IO + 6, (uint8_t)(0xE0 | (ata_drv << 4))); outb(ATA_IO + 7, 0xE7); ata_wait(0); }
 static uint32_t fs_checksum(void) {
     uint32_t h = 2166136261u;
     for (int i = 0; i < NFILE; i++) if (FS[i].used) {

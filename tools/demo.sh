@@ -4,7 +4,12 @@ set -u
 ISO=${1:-tenketsu-kernel.iso}
 mkdir -p shots /tmp/v
 dd if=/dev/zero of=/tmp/disk.img bs=1M count=64 2>/dev/null
-qemu-system-x86_64 -cdrom "$ISO" -drive file=/tmp/disk.img,format=raw,if=ide,index=0 -boot d -m 256 -vga std -display none -nic user,model=rtl8139 -serial file:/tmp/serial.log -d guest_errors -D /tmp/qemu.log -rtc base=localtime \
+# a FAT32 "USB stick" made by Linux tools (like Windows would format it), with long names, a folder and a 300 KB file
+dd if=/dev/zero of=/tmp/usb.img bs=1M count=64 2>/dev/null; mkfs.vfat -F 32 -n TENKETSU /tmp/usb.img >/dev/null
+printf 'Hello from a FAT32 USB stick!\nThis file was made on Linux and read by Tenketsu OS.\n' > "/tmp/Hello from Windows.txt"
+python3 -c "open('/tmp/report.txt','w').write(''.join('line %05d: Tenketsu reads FAT32 cluster chains.\n' % i for i in range(6000)))"
+mmd -i /tmp/usb.img ::/Photos; mcopy -i /tmp/usb.img "/tmp/Hello from Windows.txt" ::/; mcopy -i /tmp/usb.img /tmp/report.txt ::/report.txt; mcopy -i /tmp/usb.img /tmp/report.txt ::/Photos/holiday-notes.txt
+qemu-system-x86_64 -cdrom "$ISO" -drive file=/tmp/disk.img,format=raw,if=ide,index=0 -drive file=/tmp/usb.img,format=raw,if=ide,index=1 -boot d -m 256 -vga std -display none -nic user,model=rtl8139 -serial file:/tmp/serial.log -d guest_errors -D /tmp/qemu.log -rtc base=localtime \
   -qmp unix:/tmp/q.sock,server,nowait -qmp unix:/tmp/r.sock,server,nowait &
 QPID=$!
 sleep 1.5
@@ -106,6 +111,7 @@ launch javascript; sleep 0.6; typ "let a = [1, 2, 3, 4, 5]"; typ "a.map(x => x *
 launch terminal; typ clear; typ linux; typ "./hello"; typ "./primes"; typ "./countdown"; sleep 2; shot 64-linux-binaries
 launch terminal; typ clear; typ "./poke"; typ mem; sleep 1; shot 70-memory-protection
 typ clear; typ "mkdir /home/projects"; typ "cd projects"; typ "bigfile big.bin 2048"; typ "write plan.txt build the best OS"; typ "cd /"; typ tree; typ df; sleep 1; shot 72-folders
+typ clear; typ usb; typ "ls /usb"; typ "ls /usb/Photos"; typ "cat /usb/Hello from Windows.txt"; typ "cp /usb/report.txt /home/projects"; typ "ls /home/projects"; sleep 1; shot 73-usb-fat32
 typ clear; typ "./countdown &"; typ "./countdown &"; typ "bench.exe &"; typ tasks; sleep 4; shot 71-multitasking
 launch terminal; typ clear; typ "msgbox.exe"; sleep 1; shot 69-msgbox-first
 typ clear; typ exe; typ "hello.exe one two"; sleep 1; shot 66-windows-exe

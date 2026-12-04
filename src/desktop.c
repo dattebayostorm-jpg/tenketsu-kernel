@@ -1397,11 +1397,13 @@ static void on_release(int x, int y) {
 #include "sched.c"
 #include "linux.c"
 #include "vfs.c"
+#include "fat.c"
 #include "win32.c"
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
     if (acct_cmd(line)) return 1;
     if (tasks_cmd(line)) return 1;
+    if (fat_cmd(line)) return 1;
     if (vfs_cmd(line)) return 1;
     if (linux_cmd(line)) return 1;
     if (win_cmd(line)) return 1;
