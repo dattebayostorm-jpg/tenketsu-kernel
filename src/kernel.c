@@ -69,40 +69,45 @@ static void center(const char *s, uint8_t fg) { uint8_t old = color; set_color(f
 
 /* ------------------------------------------------------------------ GDT: flat 4 GB code + data segments */
 struct gdt_entry { uint16_t lim; uint16_t base_lo; uint8_t base_mid; uint8_t access; uint8_t gran; uint8_t base_hi; } __attribute__((packed));
-struct gdt_ptr { uint16_t limit; uint32_t base; } __attribute__((packed));
-static struct gdt_entry gdt[7];
-struct tss_t { uint32_t prev, esp0, ss0, esp1, ss1, esp2, ss2, cr3, eip, eflags, eax, ecx, edx, ebx, esp, ebp, esi, edi, es, cs, ss, ds, fs, gs, ldt; uint16_t trap, iomap; } __attribute__((packed));
+struct gdt_ptr { uint16_t limit; uint64_t base; } __attribute__((packed));
+/* 64-bit kernel. Selectors: 0x08 kernel code (64-bit), 0x10 kernel data, 0x1B user code (32-bit compatibility mode,
+   for 32-bit Linux and Windows programs), 0x23 user data, 0x28 TSS (takes 2 slots), 0x3B user FS (Windows TEB) */
+static struct gdt_entry gdt[8];
+struct tss_t { uint32_t r0; uint64_t rsp0, rsp1, rsp2, r1, ist[7], r2; uint16_t r3, iomap; } __attribute__((packed));
 static struct tss_t tss;
-static uint8_t kstack_irq[32768] __attribute__((aligned(16)));   /* kernel stack used when user programs are interrupted */
+static uint8_t kstack_irq[65536] __attribute__((aligned(16)));   /* kernel stack used when user programs are interrupted */
 extern void tss_flush(void);
 static struct gdt_ptr gp;
-extern void gdt_flush(uint32_t);
+extern void gdt_flush(uint64_t);
 static void gdt_set(int i, uint32_t base, uint32_t lim, uint8_t access, uint8_t gran) {
     gdt[i].base_lo = base & 0xFFFF; gdt[i].base_mid = (base >> 16) & 0xFF; gdt[i].base_hi = (base >> 24) & 0xFF;
     gdt[i].lim = lim & 0xFFFF; gdt[i].gran = (uint8_t)(((lim >> 16) & 0x0F) | (gran & 0xF0)); gdt[i].access = access;
 }
 static void gdt_init(void) {
-    gp.limit = sizeof(gdt) - 1; gp.base = (uint32_t)&gdt;
+    gp.limit = sizeof(gdt) - 1; gp.base = (uint64_t)&gdt;
     gdt_set(0, 0, 0, 0, 0);
-    gdt_set(1, 0, 0xFFFFFFFF, 0x9A, 0xCF);   /* kernel code */
+    gdt_set(1, 0, 0xFFFFFFFF, 0x9A, 0xAF);   /* kernel code, 64-bit (L bit) */
     gdt_set(2, 0, 0xFFFFFFFF, 0x92, 0xCF);   /* kernel data */
-    gdt_set(3, 0, 0xFFFFFFFF, 0xFA, 0xCF);   /* user code (ring 3) */
+    gdt_set(3, 0, 0xFFFFFFFF, 0xFA, 0xCF);   /* user code, 32-bit (ring 3, compatibility mode) */
     gdt_set(4, 0, 0xFFFFFFFF, 0xF2, 0xCF);   /* user data (ring 3) */
     for (uint32_t i = 0; i < sizeof(tss); i++) ((uint8_t *)&tss)[i] = 0;
-    tss.ss0 = 0x10; tss.esp0 = (uint32_t)(kstack_irq + sizeof(kstack_irq)); tss.iomap = sizeof(tss);
-    gdt_set(5, (uint32_t)&tss, sizeof(tss) - 1, 0x89, 0x00);   /* task state segment */
-    gdt_set(6, 0, 0xFFF, 0xF2, 0x40);                          /* user FS segment (Windows thread block, set per program) */
-    gdt_flush((uint32_t)&gp);
+    tss.rsp0 = (uint64_t)(kstack_irq + sizeof(kstack_irq)); tss.iomap = sizeof(tss);
+    uint64_t tb = (uint64_t)&tss;
+    gdt_set(5, (uint32_t)tb, sizeof(tss) - 1, 0x89, 0x00);     /* 64-bit TSS: low half */
+    *(uint64_t *)&gdt[6] = tb >> 32;                           /* 64-bit TSS: high half of the base */
+    gdt_set(7, 0, 0xFFF, 0xF2, 0x40);                          /* user FS segment (Windows thread block, set per program) */
+    gdt_flush((uint64_t)&gp);
     tss_flush();
 }
 
 /* ------------------------------------------------------------------ IDT + PIC + interrupt dispatch */
-struct idt_entry { uint16_t off_lo; uint16_t sel; uint8_t zero; uint8_t flags; uint16_t off_hi; } __attribute__((packed));
-struct idt_ptr { uint16_t limit; uint32_t base; } __attribute__((packed));
+struct idt_entry { uint16_t off_lo; uint16_t sel; uint8_t ist; uint8_t flags; uint16_t off_mid; uint32_t off_hi, zero; } __attribute__((packed));
+struct idt_ptr { uint16_t limit; uint64_t base; } __attribute__((packed));
 static struct idt_entry idt[256];
 static struct idt_ptr ip;
-extern void idt_load(uint32_t);
-struct regs { uint32_t edi, esi, ebp, esp, ebx, edx, ecx, eax, int_no, err; };
+extern void idt_load(uint64_t);
+/* saved by isr_common (64-bit) - for 32-bit user programs only the low halves matter */
+struct regs { uint64_t r15, r14, r13, r12, r11, r10, r9, r8, rbp, rdi, rsi, rdx, rcx, rbx, rax, int_no, err, rip, cs, rflags, rsp, ss; };
 
 #define ISRS X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) \
              X(32) X(33) X(34) X(35) X(36) X(37) X(38) X(39) X(40) X(41) X(42) X(43) X(44) X(45) X(46) X(47) X(128)
@@ -110,8 +115,9 @@ struct regs { uint32_t edi, esi, ebp, esp, ebx, edx, ecx, eax, int_no, err; };
 ISRS
 #undef X
 
-static void idt_set(int n, uint32_t h) {
-    idt[n].off_lo = h & 0xFFFF; idt[n].off_hi = (h >> 16) & 0xFFFF; idt[n].sel = 0x08; idt[n].zero = 0; idt[n].flags = 0x8E;
+static void idt_set(int n, uint64_t h) {
+    idt[n].off_lo = h & 0xFFFF; idt[n].off_mid = (h >> 16) & 0xFFFF; idt[n].off_hi = (uint32_t)(h >> 32);
+    idt[n].sel = 0x08; idt[n].ist = 0; idt[n].zero = 0; idt[n].flags = 0x8E;
 }
 static void pic_remap(void) {           /* move hardware IRQs 0-15 to interrupts 32-47 so they don't clash with CPU exceptions */
     outb(0x20, 0x11); io_wait(); outb(0xA0, 0x11); io_wait();
@@ -122,13 +128,13 @@ static void pic_remap(void) {           /* move hardware IRQs 0-15 to interrupts
     outb(0xA1, 0xEF);                   /* unmask mouse (IRQ12) */
 }
 static void idt_init(void) {
-    ip.limit = sizeof(idt) - 1; ip.base = (uint32_t)&idt;
-#define X(n) idt_set(n, (uint32_t)isr##n);
+    ip.limit = sizeof(idt) - 1; ip.base = (uint64_t)&idt;
+#define X(n) idt_set(n, (uint64_t)isr##n);
     ISRS
 #undef X
     idt[128].flags = 0xEE;                  /* int 0x80 may be called from user mode (DPL 3) */
     pic_remap();
-    idt_load((uint32_t)&ip);
+    idt_load((uint64_t)&ip);
 }
 
 /* ------------------------------------------------------------------ timer */
@@ -275,9 +281,9 @@ static void user_crash(struct regs *r);
 static void user_timeout(void);
 void isr_handler(struct regs *r) {
     if (r->int_no == 128) { syscall_handler(r); return; }
-    if (r->int_no < 32 && (((uint32_t *)r)[11] & 3) == 3) user_crash(r);      /* a user program crashed: stop just that program */
+    if (r->int_no < 32 && (r->cs & 3) == 3) user_crash(r);      /* a user program crashed: stop just that program */
     if (r->int_no < 32) { panic_screen(r->int_no < 20 ? EXC[r->int_no] : "exception", r->err); for (;;) __asm__ volatile("cli; hlt"); }
-    if (r->int_no == 32) { ticks++; if (user_deadline && (((uint32_t *)r)[11] & 3) == 3 && (int32_t)(ticks - user_deadline) > 0) { outb(0x20, 0x20); user_timeout(); } }
+    if (r->int_no == 32) { ticks++; if (user_deadline && (r->cs & 3) == 3 && (int32_t)(ticks - user_deadline) > 0) { outb(0x20, 0x20); user_timeout(); } }
     else if (r->int_no == 33) kb_irq();
     else if (r->int_no == 44) mouse_irq();
     if (r->int_no >= 40) outb(0xA0, 0x20);
@@ -329,7 +335,7 @@ extern char kernel_end[];
 static uint32_t heap, heap_start, mem_total_kb;
 extern uint8_t stack_bottom[];
 /* fill the unused part of the kernel stack with a pattern so we can measure the deepest use */
-static void stack_guard_init(void) { uint8_t *sp; __asm__ volatile("mov %%esp, %0" : "=r"(sp)); for (uint8_t *p = stack_bottom; p < sp - 256; p++) *p = 0x5A; }
+static void stack_guard_init(void) { uint8_t *sp; sp = (uint8_t *)__builtin_frame_address(0); for (uint8_t *p = stack_bottom; p < sp - 256; p++) *p = 0x5A; }
 static uint32_t stack_used(void) { uint32_t i = 0; while (i < 1048576 && stack_bottom[i] == 0x5A) i++; return 1048576 - i; }
 static void *kmalloc(uint32_t n) { heap = (heap + 15) & ~15u; void *p = (void *)heap; heap += n; return p; }
 

@@ -1,4 +1,5 @@
-/* Interrupt entry stubs: save registers, call the C handler with the interrupt number, restore, return. */
+/* Interrupt entry stubs (64-bit): save all registers, call the C handler with a pointer to them, restore, iretq. */
+.code64
 .extern isr_handler
 .macro ISR_NOERR n
 .global isr\n
@@ -51,67 +52,97 @@ ISR_NOERR 44
 ISR_NOERR 45
 ISR_NOERR 46
 ISR_NOERR 47
+/* system calls from 32-bit user programs (Linux and Windows): int 0x80 */
+ISR_NOERR 128
 
 isr_common:
-    pusha
-    push %esp                 /* pointer to the saved registers */
+    push %rax
+    push %rbx
+    push %rcx
+    push %rdx
+    push %rsi
+    push %rdi
+    push %rbp
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov %rsp, %rdi            /* struct regs * */
+    cld
     call isr_handler
-    add $4, %esp
-    popa
-    add $8, %esp              /* drop interrupt number + error code */
-    iret
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rbp
+    pop %rdi
+    pop %rsi
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    pop %rax
+    add $16, %rsp             /* drop interrupt number + error code */
+    iretq
 
 .global gdt_flush
 gdt_flush:
-    mov 4(%esp), %eax
-    lgdt (%eax)
+    lgdt (%rdi)
     mov $0x10, %ax
     mov %ax, %ds
     mov %ax, %es
     mov %ax, %fs
     mov %ax, %gs
     mov %ax, %ss
-    ljmp $0x08, $1f
+    pushq $0x08               /* reload CS with a far return */
+    lea 1f(%rip), %rax
+    push %rax
+    lretq
 1:  ret
 
 .global idt_load
 idt_load:
-    mov 4(%esp), %eax
-    lidt (%eax)
+    lidt (%rdi)
     ret
 
-/* Linux system calls: int 0x80 (callable from user mode) */
-ISR_NOERR 128
-
-/* user mode: user_run(entry, user_stack) jumps to ring 3; user_return(code) (from a system call) comes back here */
+/* user mode: user_run(entry, user_stack) enters a 32-bit program in ring 3 (compatibility mode);
+   user_return(code) (called from a system call or fault handler) comes back here */
 .global user_run
 .global user_return
 .global tss_flush
-.extern user_saved_esp
+.extern user_saved_rsp
 .extern user_fs
 user_run:
-    push %ebp
-    push %ebx
-    push %esi
-    push %edi
-    mov %esp, user_saved_esp
-    mov 20(%esp), %ecx        /* entry */
-    mov 24(%esp), %edx        /* user stack */
+    mov %edi, %edi            /* entry and stack are 32-bit values: clear the upper halves */
+    mov %esi, %esi
+    push %rbp
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov %rsp, user_saved_rsp(%rip)
     mov $0x23, %ax            /* user data segment (RPL 3) */
     mov %ax, %ds
     mov %ax, %es
-    mov %ax, %fs
     mov %ax, %gs
-    movw user_fs, %ax         /* FS: 0x33 = Windows thread block (TEB) for .exe programs */
+    movw user_fs(%rip), %ax   /* FS: 0x3B = Windows thread block (TEB) for .exe programs */
     mov %ax, %fs
-    push $0x23                /* ss */
-    push %edx                 /* esp */
-    pushf
-    pop %eax
-    or $0x200, %eax           /* interrupts on in user mode */
-    push %eax                 /* eflags */
-    push $0x1B                /* cs: user code (RPL 3) */
-    push %ecx                 /* eip */
+    pushq $0x23               /* ss */
+    push %rsi                 /* rsp */
+    pushfq
+    pop %rax
+    or $0x200, %rax           /* interrupts on in user mode */
+    push %rax                 /* rflags */
+    pushq $0x1B               /* cs: 32-bit user code (RPL 3) */
+    push %rdi                 /* rip */
     xor %eax, %eax
     xor %ebx, %ebx
     xor %ecx, %ecx
@@ -119,20 +150,26 @@ user_run:
     xor %esi, %esi
     xor %edi, %edi
     xor %ebp, %ebp
-    iret
+    xor %r8d, %r8d
+    xor %r9d, %r9d
+    xor %r10d, %r10d
+    xor %r11d, %r11d
+    iretq
 user_return:
-    mov 4(%esp), %eax         /* exit code */
-    mov user_saved_esp, %esp
+    mov %edi, %eax            /* exit code */
+    mov user_saved_rsp(%rip), %rsp
     mov $0x10, %cx
     mov %cx, %ds
     mov %cx, %es
     mov %cx, %fs
     mov %cx, %gs
     mov %cx, %ss
-    pop %edi
-    pop %esi
-    pop %ebx
-    pop %ebp
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    pop %rbp
     sti
     ret
 tss_flush:

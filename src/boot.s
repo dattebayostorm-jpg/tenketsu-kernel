@@ -1,4 +1,6 @@
-/* Tenketsu OS: entry point. GRUB (multiboot) loads us, we set up a stack and jump to C. */
+/* Tenketsu OS: entry point. GRUB (multiboot) starts us in 32-bit protected mode; we build page tables,
+   switch the CPU into 64-bit long mode, and jump to C. The first 4 GB are identity-mapped with 2 MB pages
+   (user-accessible for now; per-program protection comes with paging work in Milestone 1). */
 .set MB_MAGIC,    0x1BADB002
 .set MB_FLAGS,    (1<<0) | (1<<1) | (1<<2)  /* align modules, memory map, and a graphics mode please */
 .set MB_CHECKSUM, -(MB_MAGIC + MB_FLAGS)
@@ -15,20 +17,92 @@
 .long 32                  /* bits per pixel */
 
 .section .bss
+.align 4096
+pml4:   .skip 4096
+pdpt:   .skip 4096
+pds:    .skip 4096 * 4
 .align 16
 .global stack_bottom
 stack_bottom:
-.skip 1048576              /* 1 MB kernel stack (64 KB overflowed into .data) */
+.skip 1048576              /* 1 MB kernel stack */
 stack_top:
+mb_magic: .skip 4
+mb_info:  .skip 4
+
+.section .rodata
+.align 16
+gdt64:
+    .quad 0
+    .quad 0x00AF9A000000FFFF  /* 0x08: 64-bit code */
+    .quad 0x00CF92000000FFFF  /* 0x10: data */
+gdt64_ptr:
+    .word gdt64_ptr - gdt64 - 1
+    .quad gdt64
 
 .section .text
+.code32
 .global _start
 .type _start, @function
 _start:
+    cli
     mov $stack_top, %esp
-    push %ebx                 /* multiboot info pointer */
-    push %eax                 /* multiboot magic */
+    mov %eax, mb_magic
+    mov %ebx, mb_info
+
+    /* page tables: PML4[0] -> PDPT; PDPT[0..3] -> 4 page directories; each PD entry = 2 MB page */
+    mov $pdpt, %eax
+    or $7, %eax               /* present, writable, user */
+    mov %eax, pml4
+    mov $0, %ecx
+1:  mov %ecx, %eax
+    shl $12, %eax
+    add $pds, %eax
+    or $7, %eax
+    mov %eax, pdpt(,%ecx,8)
+    inc %ecx
+    cmp $4, %ecx
+    jne 1b
+    mov $0, %ecx              /* 2048 entries x 2 MB = 4 GB */
+2:  mov %ecx, %eax
+    shl $21, %eax
+    or $0x87, %eax            /* present, writable, user, 2 MB page */
+    mov %eax, pds(,%ecx,8)
+    mov %ecx, %eax
+    shr $11, %eax             /* high dword of the address (always 0 below 4 GB) */
+    movl $0, pds+4(,%ecx,8)
+    inc %ecx
+    cmp $2048, %ecx
+    jne 2b
+
+    mov $pml4, %eax
+    mov %eax, %cr3
+    mov %cr4, %eax
+    or $(1<<5) | (1<<9) | (1<<10), %eax   /* PAE, and allow SSE for user programs (OSFXSR, OSXMMEXCPT) */
+    mov %eax, %cr4
+    mov $0xC0000080, %ecx     /* EFER: long mode enable */
+    rdmsr
+    or $(1<<8), %eax
+    wrmsr
+    mov %cr0, %eax
+    and $~(1<<2), %eax        /* no FPU emulation */
+    or $(1<<31) | (1<<1), %eax  /* paging + monitor coprocessor */
+    mov %eax, %cr0
+    lgdt gdt64_ptr
+    ljmp $0x08, $long_start
+
+.code64
+long_start:
+    mov $0x10, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %fs
+    mov %ax, %gs
+    mov %ax, %ss
+    mov $stack_top, %rsp
+    fninit
+    mov mb_magic(%rip), %edi  /* kmain(magic, multiboot info) */
+    mov mb_info(%rip), %esi
     call kmain
     cli
-1:  hlt
-    jmp 1b
+3:  hlt
+    jmp 3b

@@ -5,7 +5,7 @@
  * set_thread_area, set_tid_address. Unknown calls return -ENOSYS (and are logged).
  * No paging yet: programs run at their linked address in the free memory above the kernel heap.
  */
-uint32_t user_saved_esp;                       /* used by user_run/user_return in isr.s */
+uint64_t user_saved_rsp;                       /* used by user_run/user_return in isr.s */
 extern int user_run(uint32_t entry, uint32_t stack);
 extern void user_return(int code);
 extern const uint8_t _binary_hello_start[], _binary_hello_end[], _binary_primes_start[], _binary_primes_end[],
@@ -29,8 +29,8 @@ static int unix_time(void) {
 }
 static void win_syscall(struct regs *r);
 static void syscall_handler(struct regs *r) {
-    if ((r->eax & 0xFF000000u) == 0x57000000u) { win_syscall(r); return; }      /* calls from Windows programs */
-    int n = (int)r->eax; uint32_t a = r->ebx, b = r->ecx, c = r->edx; int ret = -38;   /* -ENOSYS */
+    if ((r->rax & 0xFF000000u) == 0x57000000u) { win_syscall(r); return; }      /* calls from Windows programs */
+    int n = (int)r->rax; uint32_t a = r->rbx, b = r->rcx, c = r->rdx; int ret = -38;   /* -ENOSYS */
     switch (n) {
     case 1: case 252: user_return((int)a); break;                              /* exit, exit_group */
     case 3: ret = 0; break;                                                    /* read: end of input */
@@ -51,7 +51,7 @@ static void syscall_handler(struct regs *r) {
     case 243: case 258: ret = 0; break;                                        /* set_thread_area, set_tid_address */
     default: lin_unknown++; dbgn("linux: unknown system call ", (uint32_t)n); break;
     }
-    r->eax = (uint32_t)ret;
+    r->rax = (uint32_t)ret;
 }
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 static int linux_exec(const uint8_t *img, uint32_t size, const char *argv0) {

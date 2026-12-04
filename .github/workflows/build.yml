@@ -20,6 +20,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: {name: tenketsu-os, path: "shots/*"}
       - name: Publish
+        if: github.ref == 'refs/heads/main'
         run: |
           gh release view latest -R "${{ github.repository }}" >/dev/null 2>&1 || gh release create latest -R "${{ github.repository }}" --prerelease -t "Tenketsu OS (latest build)" -n "Built and boot-tested in QEMU on every push."
           gh release upload latest tenketsu-kernel.iso shots/* -R "${{ github.repository }}" --clobber
