@@ -380,13 +380,22 @@ static int (*tsh_key_hook)(char);
 static void tsh_line(char *line0);
 static int tsh_meta(const char *l) { for (; *l; l++) if (*l == '|' || *l == '>' || *l == '$') return 1; return 0; }
 static int term_fg_pid;
+static char term_tq[128]; static int term_tqn;     /* keys typed while a program was running (type-ahead) */
 static void term_stop_fg(void);
 static void term_key(char c) {
-    if (term_fg_pid) { if (c == 0x16) term_stop_fg(); return; }   /* a program is running here: Ctrl+C stops it */
+    if (term_fg_pid) {                                   /* a program is running here: Ctrl+C stops it, other keys wait */
+        if (c == 0x16) term_stop_fg(); else if (term_tqn < 128) term_tq[term_tqn++] = c;
+        return;
+    }
     if (tsh_key_hook && tsh_key_hook(c)) return;
     if (c == '\n') { tlin[tlen] = 0; term_newline(); if (tsh_meta(tlin)) tsh_line(tlin); else run_cmd(tlin); tlen = 0; if (!term_fg_pid) term_prompt(); }
     else if (c == '\b') { if (tlen) { tlen--; term_putc('\b'); } }
     else if (c >= ' ' && c < 127 && tlen < 120) { tlin[tlen++] = c; term_putc(c); }
+}
+static void term_replay(void) {                       /* feed the type-ahead keys in once the program has finished */
+    char q[128]; int n = term_tqn; for (int i = 0; i < n; i++) q[i] = term_tq[i];
+    term_tqn = 0;
+    for (int i = 0; i < n; i++) term_key(q[i]);
 }
 static int mono_w(void) { return F_MONO.g['M' - 32][0]; }
 static void term_draw(int x, int y, int w, int h) {

@@ -17,7 +17,10 @@ typedef struct {
 static Task T[NTASK];
 static int next_pid = 100;
 static uint32_t ctx_switches;
+static uint32_t slice_t0;                            /* when the running program got the CPU */
+#define SLICE 3                                      /* ticks (30 ms) a program may run before the desktop's turn */
 static void sched_tick(void) { if (tcur) T[tcur].cpu_ticks++; }
+static int slice_over(void) { return (int32_t)(ticks - slice_t0) >= SLICE; }
 static void task_init(void) { T[0].state = T_READY; T[0].pid = 1; scpy(T[0].name, "desktop", 32); }
 static int task_alloc(void) {
     for (int i = 1; i < NTASK; i++) if (T[i].state == T_FREE) return i;
@@ -51,7 +54,7 @@ static struct regs *sched_switch(struct regs *r) {
         for (int k = 1; k <= NTASK; k++) { int j = (last_user + k) % NTASK; if (j && T[j].state == T_READY) { n = j; break; } }
     if (n) last_user = n;
     if (n != tcur) ctx_switches++;
-    tcur = n;
+    tcur = n; slice_t0 = ticks;
     if (n == 0) { vm_kernel(); vsp = 0; }
     else {
         vsp = &vspaces[n]; write_cr3(vsp->pml4);
@@ -70,7 +73,7 @@ static void tasks_reap(void) {
         if (T[i].fg) {
             puts("  [exited with code "); if (T[i].code < 0) { putc('-'); putu((uint32_t)-T[i].code); } else putu((uint32_t)T[i].code);
             puts(" after "); putu((ticks - T[i].t0) * 10); puts(" ms]\n");
-            if (term_fg_pid == T[i].pid) { term_fg_pid = 0; term_prompt(); }
+            if (term_fg_pid == T[i].pid) { term_fg_pid = 0; term_prompt(); term_replay(); }
         } else { puts("  [background "); puts(T[i].name); puts(" finished, code "); if (T[i].code < 0) putc('-'); putu((uint32_t)(T[i].code < 0 ? -T[i].code : T[i].code)); puts("]"); putc(10); }
         dbg("task: "); dbg(T[i].name); dbgn(" exited, pages freed: ", (uint32_t)vspaces[i].nframes);
         vm_free(&vspaces[i]); kfree(T[i].kstack); T[i].kstack = 0; T[i].state = T_FREE;

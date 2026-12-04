@@ -282,6 +282,7 @@ static void user_crash(struct regs *r);
 static int tcur, need_resched;                   /* multitasking (sched.c) */
 static struct regs *sched_switch(struct regs *r);
 static void sched_tick(void);
+static int slice_over(void);
 static int vm_fault(void);
 static void ser_hex(const char *label, uint64_t v) {     /* crash details to the serial port (COM1), for debugging */
     for (const char *p = label; *p; p++) { while (!(inb(0x3F8 + 5) & 0x20)) ; outb(0x3F8, (uint8_t)*p); }
@@ -298,7 +299,7 @@ struct regs *isr_handler(struct regs *r) {        /* returns the register frame 
         ser_hex("PANIC int=", r->int_no); ser_hex("PANIC rip=", r->rip); ser_hex("PANIC rsp=", r->rsp); ser_hex("PANIC err=", r->err);
         panic_screen(r->int_no < 20 ? EXC[r->int_no] : "exception", r->err); for (;;) __asm__ volatile("cli; hlt");
     } else {
-        if (r->int_no == 32) { ticks++; sched_tick(); if (tcur && (r->cs & 3) == 3) need_resched = 1; }   /* pre-empt programs */
+        if (r->int_no == 32) { ticks++; sched_tick(); if (tcur && (r->cs & 3) == 3 && slice_over()) need_resched = 1; }   /* pre-empt programs */
         else if (r->int_no == 33) kb_irq();
         else if (r->int_no == 44) mouse_irq();
         if (r->int_no >= 40) outb(0xA0, 0x20);
