@@ -104,6 +104,7 @@ click 800 15; sleep 0.8; shot 52-quick-settings; key esc
 combo meta_l d; sleep 0.4; combo alt tab; sleep 0.6; shot 53-after-alttab
 launch javascript; sleep 0.6; typ "let a = [1, 2, 3, 4, 5]"; typ "a.map(x => x * x).filter(x => x > 4)"; typ "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }"; typ "fib(20)"; typ "console.log(6 * 7, [1, 2].length)"; sleep 0.5; shot 65-javascript
 launch terminal; typ clear; typ linux; typ "./hello"; typ "./primes"; typ "./countdown"; sleep 2; shot 64-linux-binaries
+launch terminal; typ clear; typ "./poke"; typ mem; sleep 1; shot 70-memory-protection
 launch terminal; typ clear; typ "msgbox.exe"; sleep 1; shot 69-msgbox-first
 typ clear; typ exe; typ "hello.exe one two"; sleep 1; shot 66-windows-exe
 typ clear; typ "bench.exe"; sleep 2; shot 67-windows-bench

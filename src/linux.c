@@ -9,14 +9,17 @@ uint64_t user_saved_rsp;                       /* used by user_run/user_return i
 extern int user_run(uint32_t entry, uint32_t stack);
 extern void user_return(int code);
 extern const uint8_t _binary_hello_start[], _binary_hello_end[], _binary_primes_start[], _binary_primes_end[],
-    _binary_countdown_start[], _binary_countdown_end[];
+    _binary_countdown_start[], _binary_countdown_end[], _binary_poke_start[], _binary_poke_end[];
 typedef struct { const char *name, *desc; const uint8_t *start, *end; } LinBin;
 static const LinBin LBIN[] = {
     { "hello", "hello world + uname, getpid, brk, time", _binary_hello_start, _binary_hello_end },
     { "primes", "the first 50 primes (pure computation + write)", _binary_primes_start, _binary_primes_end },
     { "countdown", "nanosleep between lines", _binary_countdown_start, _binary_countdown_end },
+    { "poke", "memory protection test: tries to overwrite the kernel", _binary_poke_start, _binary_poke_end },
 };
-#define NLBIN 3
+#define NLBIN 4
+/* a user pointer is only trusted if the whole range is inside the program's own memory window */
+static int uptr(uint32_t a, uint32_t n) { return a >= VM_WIN_LO && a + n <= VM_WIN_HI && a + n >= a; }
 static uint32_t lin_brk0, lin_brk, lin_runs, lin_unknown;
 static char lin_err[80];
 
@@ -34,12 +37,12 @@ static void syscall_handler(struct regs *r) {
     switch (n) {
     case 1: case 252: user_return((int)a); break;                              /* exit, exit_group */
     case 3: ret = 0; break;                                                    /* read: end of input */
-    case 4: if (a == 1 || a == 2) { const char *p = (const char *)b; for (uint32_t i = 0; i < c; i++) putc(p[i]); ret = (int)c; } else ret = -9; break;
-    case 146: if (a == 1 || a == 2) { const uint32_t *iov = (const uint32_t *)b; ret = 0; for (uint32_t i = 0; i < c; i++) { const char *p = (const char *)iov[i * 2]; for (uint32_t k = 0; k < iov[i * 2 + 1]; k++) putc(p[k]); ret += (int)iov[i * 2 + 1]; } } else ret = -9; break;
+    case 4: if (!uptr(b, c)) { ret = -14; break; } if (a == 1 || a == 2) { const char *p = (const char *)b; for (uint32_t i = 0; i < c; i++) putc(p[i]); ret = (int)c; } else ret = -9; break;
+    case 146: if (!uptr(b, c * 8)) { ret = -14; break; } if (a == 1 || a == 2) { const uint32_t *iov = (const uint32_t *)b; ret = 0; for (uint32_t i = 0; i < c; i++) { const char *p = (const char *)iov[i * 2]; for (uint32_t k = 0; k < iov[i * 2 + 1]; k++) putc(p[k]); ret += (int)iov[i * 2 + 1]; } } else ret = -9; break;
     case 20: ret = 1000 + (int)lin_runs; break;                                /* getpid */
     case 24: case 47: case 49: case 50: ret = 1000; break;                     /* getuid/getgid/geteuid/getegid */
-    case 45: if (a >= lin_brk0 && a < lin_brk0 + 32 * 1024 * 1024) { for (uint32_t p = lin_brk; p < a; p++) *(volatile uint8_t *)p = 0; lin_brk = a; } ret = (int)lin_brk; break;
-    case 122: {                                                                /* uname */
+    case 45: if (a >= lin_brk0 && a < lin_brk0 + 32 * 1024 * 1024 && vm_map_range(lin_brk, a)) lin_brk = a; ret = (int)lin_brk; break;   /* brk: real pages */
+    case 122: if (!uptr(a, 390)) { ret = -14; break; } {                                                                /* uname */
         char *u = (char *)a; for (int i = 0; i < 65 * 6; i++) u[i] = 0;
         scpy(u, "Tenketsu", 65); scpy(u + 65, "tenketsu", 65); scpy(u + 130, "0.3-linux-abi", 65);
         scpy(u + 195, "Tenketsu OS (from scratch)", 65); scpy(u + 260, "i686", 65); ret = 0; break; }
@@ -67,26 +70,35 @@ static int linux_exec(const uint8_t *img, uint32_t size, const char *argv0) {
         uint32_t va = rd32(ph + 8), msz = rd32(ph + 20);
         if (va < lo) lo = va; if (va + msz > hi) hi = va + msz;
     }
-    if (lo < heap + 0x100000 || hi + 0x2400000 > memtop) { scpy(lin_err, "program does not fit in free memory", 80); return -1; }
-    for (int i = 0; i < phnum; i++) {
+    if (lo < VM_WIN_LO || hi + 0x2000000 > 0x3F000000u) { scpy(lin_err, "program is outside the program memory window", 80); return -1; }
+    (void)memtop;
+    if (!vm_new()) { scpy(lin_err, "out of memory", 80); return -1; }
+    vm_enter();                                                   /* from here on, addresses are the program's own */
+    int ok = 1;
+    for (int i = 0; i < phnum && ok; i++) {
         const uint8_t *ph = img + phoff + (uint32_t)i * (uint32_t)phent;
         if (rd32(ph) != 1) continue;
         uint32_t off = rd32(ph + 4), va = rd32(ph + 8), fsz = rd32(ph + 16), msz = rd32(ph + 20);
-        kmemcpy((void *)va, img + off, fsz);
-        for (uint32_t k = fsz; k < msz; k++) ((uint8_t *)va)[k] = 0;
+        ok = vm_map_range(va, va + msz);
+        if (ok) kmemcpy((void *)(uintptr_t)va, img + off, fsz);  /* the rest of the pages is already zero */
     }
     lin_brk0 = lin_brk = (hi + 0xFFF) & ~0xFFFu;
+    uint32_t top = 0x3FF00000u, sp = top;                         /* stack: 64 KB now, up to 8 MB on demand */
+    ok = ok && vm_map_range(top - 0x10000, top);
+    vm_lazy(top - 0x800000, top);
+    if (!ok) { vm_leave(); scpy(lin_err, "out of memory", 80); return -1; }
     /* stack: argc, argv[0], NULL, envp NULL, auxv {AT_PAGESZ, 4096}, {AT_NULL} */
-    uint32_t top = memtop - 0x100000, sp = top;
-    int L = (int)kstrlen(argv0) + 1; sp -= (uint32_t)L; kmemcpy((void *)sp, argv0, (uint32_t)L); uint32_t a0 = sp;
+    int L = (int)kstrlen(argv0) + 1; sp -= (uint32_t)L; kmemcpy((void *)(uintptr_t)sp, argv0, (uint32_t)L); uint32_t a0 = sp;
     sp &= ~15u;
     uint32_t v[8] = { 1, a0, 0, 0, 6, 4096, 0, 0 };
-    sp -= sizeof(v); kmemcpy((void *)sp, v, sizeof(v));
+    sp -= sizeof(v); kmemcpy((void *)(uintptr_t)sp, v, sizeof(v));
     lin_runs++;
     dbg("linux: running "); dbg(argv0); dbg("\n");
     user_deadline = ticks + 3000;
     int code = user_run(entry, sp);
     user_deadline = 0;
+    dbgn("linux: pages used ", (uint32_t)vs.nframes);
+    vm_leave();                                                   /* back to the kernel's view; free every page */
     return code;
 }
 static int linux_cmd(char *line) {

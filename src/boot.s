@@ -1,6 +1,6 @@
 /* Tenketsu OS: entry point. GRUB (multiboot) starts us in 32-bit protected mode; we build page tables,
    switch the CPU into 64-bit long mode, and jump to C. The first 4 GB are identity-mapped with 2 MB pages
-   (user-accessible for now; per-program protection comes with paging work in Milestone 1). */
+   (kernel only: each program gets its own page tables, see vm.c). */
 .set MB_MAGIC,    0x1BADB002
 .set MB_FLAGS,    (1<<0) | (1<<1) | (1<<2)  /* align modules, memory map, and a graphics mode please */
 .set MB_CHECKSUM, -(MB_MAGIC + MB_FLAGS)
@@ -18,6 +18,9 @@
 
 .section .bss
 .align 4096
+.global pml4
+.global pdpt
+.global pds
 pml4:   .skip 4096
 pdpt:   .skip 4096
 pds:    .skip 4096 * 4
@@ -53,6 +56,7 @@ _start:
     mov $pdpt, %eax
     or $7, %eax               /* present, writable, user */
     mov %eax, pml4
+    mov %eax, pml4+256*8      /* same tables at 0xFFFF800000000000: the kernel's direct view of all physical memory */
     mov $0, %ecx
 1:  mov %ecx, %eax
     shl $12, %eax
@@ -65,7 +69,7 @@ _start:
     mov $0, %ecx              /* 2048 entries x 2 MB = 4 GB */
 2:  mov %ecx, %eax
     shl $21, %eax
-    or $0x87, %eax            /* present, writable, user, 2 MB page */
+    or $0x83, %eax            /* present, writable, 2 MB page, kernel only (programs get their own tables) */
     mov %eax, pds(,%ecx,8)
     mov %ecx, %eax
     shr $11, %eax             /* high dword of the address (always 0 below 4 GB) */

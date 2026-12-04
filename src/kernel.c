@@ -279,6 +279,7 @@ static void syscall_handler(struct regs *r);
 static uint32_t user_deadline;                   /* user programs (Linux/Windows) are stopped after this tick */
 static void user_crash(struct regs *r);
 static void user_timeout(void);
+static int vm_fault(void);
 static void ser_hex(const char *label, uint64_t v) {     /* crash details to the serial port (COM1), for debugging */
     for (const char *p = label; *p; p++) { while (!(inb(0x3F8 + 5) & 0x20)) ; outb(0x3F8, (uint8_t)*p); }
     for (int i = 60; i >= 0; i -= 4) { while (!(inb(0x3F8 + 5) & 0x20)) ; outb(0x3F8, (uint8_t)"0123456789ABCDEF"[(v >> i) & 15]); }
@@ -287,6 +288,7 @@ static void ser_hex(const char *label, uint64_t v) {     /* crash details to the
 }
 void isr_handler(struct regs *r) {
     if (r->int_no == 128) { syscall_handler(r); return; }
+    if (r->int_no == 14 && vm_fault()) return;                 /* demand paging: first touch of heap/stack */
     if (r->int_no < 32 && (r->cs & 3) == 3) user_crash(r);      /* a user program crashed: stop just that program */
     if (r->int_no < 32) { ser_hex("PANIC int=", r->int_no); ser_hex("PANIC rip=", r->rip); ser_hex("PANIC rsp=", r->rsp); ser_hex("PANIC err=", r->err); }
     if (r->int_no < 32) { panic_screen(r->int_no < 20 ? EXC[r->int_no] : "exception", r->err); for (;;) __asm__ volatile("cli; hlt"); }
@@ -345,6 +347,7 @@ extern uint8_t stack_bottom[];
 static void stack_guard_init(void) { uint8_t *sp; sp = (uint8_t *)__builtin_frame_address(0); for (uint8_t *p = stack_bottom; p < sp - 256; p++) *p = 0x5A; }
 static uint32_t stack_used(void) { uint32_t i = 0; while (i < 1048576 && stack_bottom[i] == 0x5A) i++; return 1048576 - i; }
 #include "mm.c"
+#include "vm.c"
 
 /* ------------------------------------------------------------------ the shell (tsh): works in text mode and in the Terminal app */
 static int want_open = -1;              /* "open paint" in the Terminal asks the desktop to open an app */

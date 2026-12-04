@@ -4,7 +4,7 @@
  *     memory is no longer lost forever (the old allocator could only grow). Every block is zeroed when handed out.
  *     `heap` stays the high-water mark (other code shows it as "memory used").
  *  2. Physical page allocator: a bitmap of 4 KB frames for page tables and (soon) per-program memory.
- *     For now it owns [PMM_LO, PMM_HI); the old fixed program areas above it move here with per-process paging.
+ *     It owns all RAM above the kernel heap; programs' pages (vm.c) come from here.
  */
 #define KHEAP_MAGIC 0x4B484550u
 #define KHEAP_END   0x06000000u                 /* kernel heap may grow up to 96 MB */
@@ -55,7 +55,7 @@ static uint32_t kheap_free_bytes(void) { uint32_t f = 0; for (KBlk *b = kh_first
 
 /* ---------------------------------------------------------------- physical frames (4 KB) */
 #define PMM_LO KHEAP_END
-#define PMM_HI 0x08000000u                      /* below the fixed Linux program area (until per-process paging) */
+#define PMM_HI 0xFFFFF000u                      /* everything above the kernel heap, up to 4 GB */
 #define PMM_FRAMES ((PMM_HI - PMM_LO) / 4096)
 static uint8_t pmm_map[PMM_FRAMES / 8];
 static uint32_t pmm_used, pmm_total;
@@ -72,7 +72,7 @@ static uint32_t pmm_alloc(void) {                   /* returns a zeroed 4 KB phy
         if (pmm_map[i] == 0xFF) continue;
         for (int k = 0; k < 8; k++) if (!(pmm_map[i] & (1 << k))) {
             pmm_map[i] |= (uint8_t)(1 << k); pmm_used++;
-            uint32_t a = PMM_LO + (i * 8 + (uint32_t)k) * 4096; kh_zero((void *)(uintptr_t)a, 4096); return a;
+            uint32_t a = PMM_LO + (i * 8 + (uint32_t)k) * 4096; kh_zero((void *)((uint64_t)a + 0xFFFF800000000000ull), 4096); return a;
         }
     }
     return 0;

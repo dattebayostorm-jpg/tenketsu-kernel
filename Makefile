@@ -4,7 +4,7 @@ ASFLAGS = --64
 UCFLAGS = -m32 -march=i686 -std=gnu11 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -nostdlib -O2 -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns -Wall -Wno-unused-function
 LIBGCC := $(shell gcc -m64 -print-libgcc-file-name)
 LIBGCC32 := $(shell gcc -m32 -print-libgcc-file-name)
-LINUXBINS = build/linux/hello.o build/linux/primes.o build/linux/countdown.o
+LINUXBINS = build/linux/hello.o build/linux/primes.o build/linux/countdown.o build/linux/poke.o
 WINBINS = build/win/hello.o build/win/bench.o build/win/notes.o build/win/msgbox.o build/win32u.o
 WALLS = build/wall0.o build/wall0b.o build/wall1.o build/wall1b.o build/wall2.o build/wall2b.o build/wall3.o build/wall3b.o
 all: build/tenketsu.kernel

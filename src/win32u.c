@@ -8,7 +8,7 @@
 #include <stdint.h>
 typedef unsigned int U32;
 #define WAPI __attribute__((stdcall))
-enum { W_WRITE = 1, W_EXIT, W_TICKS, W_SLEEP, W_TIME, W_MSGBOX, W_MISSING, W_BEEP, W_UNIX };
+enum { W_WRITE = 1, W_EXIT, W_TICKS, W_SLEEP, W_TIME, W_MSGBOX, W_MISSING, W_BEEP, W_UNIX, W_FFIND, W_FCREATE, W_FIO, W_FLEN };
 static uint32_t wsys(uint32_t n, uint32_t a, uint32_t b, uint32_t c) {
     uint32_t r; __asm__ volatile("int $0x80" : "=a"(r) : "a"(0x57000000u | n), "b"(a), "c"(b), "d"(c) : "memory"); return r;
 }
@@ -18,9 +18,11 @@ typedef struct { char name[28]; char data[FMAX]; int len, used; } File;
 /* filled by the kernel before each run (layout shared with win32.c) */
 typedef struct { uint32_t magic, entry, base, isize, heap_lo, heap_hi, pid, stack_top, fs_addr, nfile, tls_dir; char cmd[256], exe[40], user[32]; } WCtl;
 static WCtl wctl;
-#define WFS ((File *)wctl.fs_addr)
 static int wfs_find(const char *n);
 static int wfs_create(const char *n);
+typedef struct { int op, idx, pos; uint32_t buf; int n; } WFio;   /* op: 0 read, 1 write, 2 truncate */
+static int wfio(int op, int idx, int pos, char *buf, int n) { WFio q = { op, idx, pos, (uint32_t)buf, n }; return (int)wsys(W_FIO, (U32)&q, 0, 0); }
+static int wfs_len(int idx) { return (int)wsys(W_FLEN, (U32)idx, 0, 0); }
 
 /* ---------------------------------------------------------------- process state (one program at a time) */
 static uint32_t wbase, wh_cur, wh_hi, wh_last, w_runs, w_lasterr;
@@ -148,22 +150,20 @@ static const char *w_base(const char *p) { const char *b = p; for (; *p; p++) if
 static int wf_write(int i, const char *s, int n) {
     if (i == 1 || i == 2) { wout(s, n); return n; }
     if (i < 3 || wf_fs[i] < 0) return 0;
-    File *F = &WFS[wf_fs[i]]; int k = 0;
-    for (; k < n && wf_pos[i] < FMAX - 1; k++) F->data[wf_pos[i]++] = s[k];
-    if (wf_pos[i] > F->len) { F->len = wf_pos[i]; F->data[F->len] = 0; }
+    int k = wfio(1, wf_fs[i], wf_pos[i], (char *)s, n); wf_pos[i] += k;
     return k;
 }
 static int wf_getc(int i) {
     if (i < 3 || wf_fs[i] < 0) { if (i >= 0) wf_eof[i] = 1; return -1; }
-    File *F = &WFS[wf_fs[i]]; if (wf_pos[i] >= F->len) { wf_eof[i] = 1; return -1; }
-    return (uint8_t)F->data[wf_pos[i]++];
+    char c; if (wfio(0, wf_fs[i], wf_pos[i], &c, 1) != 1) { wf_eof[i] = 1; return -1; }
+    wf_pos[i]++; return (uint8_t)c;
 }
 static WFILE *w_fopen(const char *name, const char *mode) {
     int s = -1; for (int i = 3; i < 20; i++) if (!w_iob[i].flag) { s = i; break; }
     if (s < 0) return 0;
     const char *b = w_base(name); int fi;
     if (mode[0] == 'r') { fi = wfs_find(b); if (fi < 0) { w_errno = 2; return 0; } wf_pos[s] = 0; }
-    else { fi = wfs_create(b); if (fi < 0) return 0; if (mode[0] == 'w') { WFS[fi].len = 0; WFS[fi].data[0] = 0; } wf_pos[s] = mode[0] == 'a' ? WFS[fi].len : 0; }
+    else { fi = wfs_create(b); if (fi < 0) return 0; if (mode[0] == 'w') wfio(2, fi, 0, 0, 0); wf_pos[s] = mode[0] == 'a' ? wfs_len(fi) : 0; }
     wf_fs[s] = fi; wf_eof[s] = 0; w_iob[s].flag = 1; w_iob[s].file = s; return &w_iob[s];
 }
 static int w_fclose(WFILE *f) { int i = wf_idx(f); if (i >= 3) { w_iob[i].flag = 0; wf_fs[i] = -1; } return 0; }
@@ -176,7 +176,7 @@ static char *w_fgets(char *s, int n, WFILE *f) { int i = wf_idx(f), k = 0; while
 static int w_feof(WFILE *f) { int i = wf_idx(f); return i >= 0 ? wf_eof[i] : 1; }
 static int w_fseek(WFILE *f, long off, int wh) {
     int i = wf_idx(f); if (i < 3 || wf_fs[i] < 0) return -1;
-    long b = wh == 0 ? 0 : wh == 1 ? wf_pos[i] : WFS[wf_fs[i]].len, p = b + off;
+    long b = wh == 0 ? 0 : wh == 1 ? wf_pos[i] : wfs_len(wf_fs[i]), p = b + off;
     if (p < 0) p = 0;
     if (p > FMAX - 1) p = FMAX - 1;
     wf_pos[i] = (int)p; wf_eof[i] = 0; return 0;
@@ -378,7 +378,7 @@ static WAPI U32 k_CreateFileA(const char *name, U32 acc, U32 sh, void *sa, U32 d
     return 0x100 + (U32)wf_idx(f);
 }
 static WAPI U32 k_CloseHandle(U32 h) { int i = w_hfile(h); if (i >= 3) w_fclose(&w_iob[i]); return 1; }
-static WAPI U32 k_GetFileSize(U32 h, U32 *hi) { int i = w_hfile(h); if (hi) *hi = 0; return i >= 3 && wf_fs[i] >= 0 ? (U32)WFS[wf_fs[i]].len : 0xFFFFFFFF; }
+static WAPI U32 k_GetFileSize(U32 h, U32 *hi) { int i = w_hfile(h); if (hi) *hi = 0; return i >= 3 && wf_fs[i] >= 0 ? (U32)wfs_len(wf_fs[i]) : 0xFFFFFFFF; }
 static WAPI U32 k_GetFileType(U32 h) { return h >= 0x10 && h <= 0x12 ? 2 : 1; }
 static WAPI char *k_GetCommandLineA(void) { return w_cmd; }
 static WAPI uint16_t *k_GetCommandLineW(void) { return w_cmdw; }
@@ -558,12 +558,9 @@ static WAPI void *k_GetProcAddress(U32 h, const char *n) {
 
 
 /* ---------------------------------------------------------------- Tenketsu file table access */
-static int wfs_find(const char *n) { for (U32 i = 0; i < wctl.nfile; i++) if (WFS[i].used && !w_strcmp(WFS[i].name, n)) return (int)i; return -1; }
-static int wfs_create(const char *n) {
-    int i = wfs_find(n); if (i >= 0) return i;
-    for (U32 k = 0; k < wctl.nfile; k++) if (!WFS[k].used) { WFS[k].used = 1; int L = 0; while (n[L] && L < 27) { WFS[k].name[L] = n[L]; L++; } WFS[k].name[L] = 0; WFS[k].len = 0; WFS[k].data[0] = 0; return (int)k; }
-    return -1;
-}
+/* files live in the kernel; programs reach them only through system calls (memory protection) */
+static int wfs_find(const char *n) { return (int)wsys(W_FFIND, (U32)n, 0, 0); }
+static int wfs_create(const char *n) { return (int)wsys(W_FCREATE, (U32)n, 0, 0); }
 
 /* ---------------------------------------------------------------- program start: set up the process, call the entry point */
 static void wu_start(void) {
