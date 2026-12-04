@@ -3,7 +3,7 @@
 #include <windows.h>
 int main(void) {
     SYSTEMTIME t; GetLocalTime(&t);
-    FILE *f = fopen("C:\Users\Public\windows-notes.txt", "w");
+    FILE *f = fopen("C:/Users/Public/windows-notes.txt", "w");
     if (!f) { printf("could not create the file\n"); return 1; }
     fprintf(f, "This file was written by notes.exe, a Windows program.\n");
     fprintf(f, "Saved on %02d/%02d/%04d at %02d:%02d.\n", t.wDay, t.wMonth, t.wYear, t.wHour, t.wMinute);
