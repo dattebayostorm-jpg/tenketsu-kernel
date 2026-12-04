@@ -88,6 +88,7 @@ ISR_NOERR 128
 .global user_return
 .global tss_flush
 .extern user_saved_esp
+.extern user_fs
 user_run:
     push %ebp
     push %ebx
@@ -101,6 +102,8 @@ user_run:
     mov %ax, %es
     mov %ax, %fs
     mov %ax, %gs
+    movw user_fs, %ax         /* FS: 0x33 = Windows thread block (TEB) for .exe programs */
+    mov %ax, %fs
     push $0x23                /* ss */
     push %edx                 /* esp */
     pushf

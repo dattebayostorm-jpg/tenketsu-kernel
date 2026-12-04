@@ -1383,10 +1383,12 @@ static void on_release(int x, int y) {
 
 #include "tsh.c"
 #include "linux.c"
+#include "win32.c"
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
     if (acct_cmd(line)) return 1;
     if (linux_cmd(line)) return 1;
+    if (win_cmd(line)) return 1;
     if (tsh_extra(line)) return 1;
     if (net_cmd(line)) return 1;
     if (kstreq(line, "disk")) { puts("  "); puts(stor_status); puts("  -  saves: "); putu(stor_saves); putc(10); return 1; }

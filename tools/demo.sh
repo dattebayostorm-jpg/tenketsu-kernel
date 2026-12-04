@@ -103,6 +103,9 @@ click 800 15; sleep 0.8; shot 52-quick-settings; key esc
 combo meta_l d; sleep 0.4; combo alt tab; sleep 0.6; shot 53-after-alttab
 launch javascript; sleep 0.6; typ "let a = [1, 2, 3, 4, 5]"; typ "a.map(x => x * x).filter(x => x > 4)"; typ "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }"; typ "fib(20)"; typ "console.log(6 * 7, [1, 2].length)"; sleep 0.5; shot 65-javascript
 launch terminal; typ clear; typ linux; typ "./hello"; typ "./primes"; typ "./countdown"; sleep 2; shot 64-linux-binaries
+launch terminal; typ clear; typ exe; typ "hello.exe one two"; sleep 1; shot 66-windows-exe
+typ clear; typ "bench.exe"; sleep 2; shot 67-windows-bench
+typ clear; typ "notes.exe"; typ "msgbox.exe"; sleep 1; shot 68-windows-files-msgbox
 launch terminal; typ clear; typ "ls | grep txt | sort"; typ "set name=Tenketsu"; typ 'echo hello from $name > hi.txt'; typ "cat hi.txt"; typ "ps"; typ "uname"; shot 57-tsh2
 typ "passwd tenketsu123"; typ "setname Udith"; sleep 0.5; combo meta_l l; sleep 1.2; shot 58-lock-password
 typ "wrongpass"; sleep 0.4; shot 59-wrong-password

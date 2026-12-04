@@ -27,7 +27,9 @@ static int unix_time(void) {
     if (mo > 2 && y % 4 == 0) days++;
     return days * 86400 + h * 3600 + m * 60 + s - 19800;   /* RTC is local time (IST, UTC+5:30) */
 }
+static void win_syscall(struct regs *r);
 static void syscall_handler(struct regs *r) {
+    if ((r->eax & 0xFF000000u) == 0x57000000u) { win_syscall(r); return; }      /* calls from Windows programs */
     int n = (int)r->eax; uint32_t a = r->ebx, b = r->ecx, c = r->edx; int ret = -38;   /* -ENOSYS */
     switch (n) {
     case 1: case 252: user_return((int)a); break;                              /* exit, exit_group */
@@ -82,7 +84,9 @@ static int linux_exec(const uint8_t *img, uint32_t size, const char *argv0) {
     sp -= sizeof(v); kmemcpy((void *)sp, v, sizeof(v));
     lin_runs++;
     dbg("linux: running "); dbg(argv0); dbg("\n");
+    user_deadline = ticks + 3000;
     int code = user_run(entry, sp);
+    user_deadline = 0;
     return code;
 }
 static int linux_cmd(char *line) {

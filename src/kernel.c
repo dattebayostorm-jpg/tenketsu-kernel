@@ -70,7 +70,7 @@ static void center(const char *s, uint8_t fg) { uint8_t old = color; set_color(f
 /* ------------------------------------------------------------------ GDT: flat 4 GB code + data segments */
 struct gdt_entry { uint16_t lim; uint16_t base_lo; uint8_t base_mid; uint8_t access; uint8_t gran; uint8_t base_hi; } __attribute__((packed));
 struct gdt_ptr { uint16_t limit; uint32_t base; } __attribute__((packed));
-static struct gdt_entry gdt[6];
+static struct gdt_entry gdt[7];
 struct tss_t { uint32_t prev, esp0, ss0, esp1, ss1, esp2, ss2, cr3, eip, eflags, eax, ecx, edx, ebx, esp, ebp, esi, edi, es, cs, ss, ds, fs, gs, ldt; uint16_t trap, iomap; } __attribute__((packed));
 static struct tss_t tss;
 static uint8_t kstack_irq[32768] __attribute__((aligned(16)));   /* kernel stack used when user programs are interrupted */
@@ -91,6 +91,7 @@ static void gdt_init(void) {
     for (uint32_t i = 0; i < sizeof(tss); i++) ((uint8_t *)&tss)[i] = 0;
     tss.ss0 = 0x10; tss.esp0 = (uint32_t)(kstack_irq + sizeof(kstack_irq)); tss.iomap = sizeof(tss);
     gdt_set(5, (uint32_t)&tss, sizeof(tss) - 1, 0x89, 0x00);   /* task state segment */
+    gdt_set(6, 0, 0xFFF, 0xF2, 0x40);                          /* user FS segment (Windows thread block, set per program) */
     gdt_flush((uint32_t)&gp);
     tss_flush();
 }
@@ -269,10 +270,14 @@ static const char *EXC[] = { "Divide by zero", "Debug", "NMI", "Breakpoint", "Ov
 static int gfx_on;
 static void panic_screen(const char *msg, uint32_t err);
 static void syscall_handler(struct regs *r);
+static uint32_t user_deadline;                   /* user programs (Linux/Windows) are stopped after this tick */
+static void user_crash(struct regs *r);
+static void user_timeout(void);
 void isr_handler(struct regs *r) {
     if (r->int_no == 128) { syscall_handler(r); return; }
+    if (r->int_no < 32 && (((uint32_t *)r)[11] & 3) == 3) user_crash(r);      /* a user program crashed: stop just that program */
     if (r->int_no < 32) { panic_screen(r->int_no < 20 ? EXC[r->int_no] : "exception", r->err); for (;;) __asm__ volatile("cli; hlt"); }
-    if (r->int_no == 32) ticks++;
+    if (r->int_no == 32) { ticks++; if (user_deadline && (((uint32_t *)r)[11] & 3) == 3 && (int32_t)(ticks - user_deadline) > 0) { outb(0x20, 0x20); user_timeout(); } }
     else if (r->int_no == 33) kb_irq();
     else if (r->int_no == 44) mouse_irq();
     if (r->int_no >= 40) outb(0xA0, 0x20);
