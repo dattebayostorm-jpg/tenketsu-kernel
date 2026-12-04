@@ -606,6 +606,7 @@ static char win_err[96];
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static int win_exec(const uint8_t *img, uint32_t size, const char *name, const char *args) {
     win_err[0] = 0; nmiss = 0; nthunk = 0;
+    { uint32_t sum = 0; for (uint32_t i = 0; i < size; i++) sum = sum * 31 + img[i]; dbgn("win32: file checksum ", sum); dbgn("win32: file at ", (uint32_t)img); }
     if (size < 0x40 || img[0] != 'M' || img[1] != 'Z') { scpy(win_err, "not a Windows program (no MZ header)", 96); return -1; }
     uint32_t pe = rd32(img + 0x3C);
     if (pe + 0xF8 > size || img[pe] != 'P' || img[pe + 1] != 'E' || img[pe + 2] || img[pe + 3]) { scpy(win_err, "not a PE file", 96); return -1; }
@@ -645,6 +646,7 @@ static int win_exec(const uint8_t *img, uint32_t size, const char *name, const c
         }
     }
     wbase = base; wsize = isize;
+    dbgn("win32: loaded at ", base); dbgn("win32: kernel heap ", heap);
     /* imports: point every imported function at our implementation (or at a stub that stops the program cleanly) */
     char baddll[64]; baddll[0] = 0;
     if (nrva > 1 && rd32(dd + 8)) {
