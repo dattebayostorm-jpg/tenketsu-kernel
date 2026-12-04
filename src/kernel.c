@@ -279,9 +279,16 @@ static void syscall_handler(struct regs *r);
 static uint32_t user_deadline;                   /* user programs (Linux/Windows) are stopped after this tick */
 static void user_crash(struct regs *r);
 static void user_timeout(void);
+static void ser_hex(const char *label, uint64_t v) {     /* crash details to the serial port (COM1), for debugging */
+    for (const char *p = label; *p; p++) { while (!(inb(0x3F8 + 5) & 0x20)) ; outb(0x3F8, (uint8_t)*p); }
+    for (int i = 60; i >= 0; i -= 4) { while (!(inb(0x3F8 + 5) & 0x20)) ; outb(0x3F8, (uint8_t)"0123456789ABCDEF"[(v >> i) & 15]); }
+    while (!(inb(0x3F8 + 5) & 0x20)) ;
+    outb(0x3F8, 10);
+}
 void isr_handler(struct regs *r) {
     if (r->int_no == 128) { syscall_handler(r); return; }
     if (r->int_no < 32 && (r->cs & 3) == 3) user_crash(r);      /* a user program crashed: stop just that program */
+    if (r->int_no < 32) { ser_hex("PANIC int=", r->int_no); ser_hex("PANIC rip=", r->rip); ser_hex("PANIC rsp=", r->rsp); ser_hex("PANIC err=", r->err); }
     if (r->int_no < 32) { panic_screen(r->int_no < 20 ? EXC[r->int_no] : "exception", r->err); for (;;) __asm__ volatile("cli; hlt"); }
     if (r->int_no == 32) { ticks++; if (user_deadline && (r->cs & 3) == 3 && (int32_t)(ticks - user_deadline) > 0) { outb(0x20, 0x20); user_timeout(); } }
     else if (r->int_no == 33) kb_irq();
