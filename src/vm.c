@@ -19,21 +19,23 @@ typedef struct {
     uint32_t lazy_lo[4], lazy_hi[4]; int nlazy;
     int active;
 } VSpace;
-static VSpace vs;                                    /* one program at a time for now (multitasking comes next) */
+#define NTASK 8
+static VSpace vspaces[NTASK];                        /* one address space per task slot */
+static VSpace *vsp;                                  /* the address space being built or running (0 = kernel) */
 static uint32_t vm_faults, vm_pages_peak;
 static inline void write_cr3(uint64_t v) { __asm__ volatile("mov %0, %%cr3" : : "r"(v) : "memory"); }
 static inline uint64_t read_cr2(void) { uint64_t v; __asm__ volatile("mov %%cr2, %0" : "=r"(v)); return v; }
 static uint32_t vm_frame(void) {
-    if (vs.nframes >= VM_MAXF) return 0;
-    uint32_t f = pmm_alloc(); if (f) vs.frames[vs.nframes++] = f;
+    if (vsp->nframes >= VM_MAXF) return 0;
+    uint32_t f = pmm_alloc(); if (f) vsp->frames[vsp->nframes++] = f;
     return f;
 }
 /* create an empty address space: kernel parts shared (kernel only), program window empty */
 static int vm_new(void) {
-    vs.nframes = 0; vs.nlazy = 0; vs.active = 0;
+    vsp->nframes = 0; vsp->nlazy = 0; vsp->active = 0;
     uint32_t a = vm_frame(), b = vm_frame(), c = vm_frame();
     if (!a || !b || !c) return 0;
-    vs.pml4 = a; vs.pdpt = b; vs.pd = c;
+    vsp->pml4 = a; vsp->pdpt = b; vsp->pd = c;
     uint64_t *P4 = P2V(a), *P3 = P2V(b), *P2 = P2V(c);
     for (int i = 0; i < 512; i++) P4[i] = pml4[i];
     for (int i = 0; i < 512; i++) P3[i] = pdpt[i];
@@ -45,31 +47,29 @@ static int vm_new(void) {
 /* map one 4 KB page of the program window to a fresh zeroed frame */
 static int vm_map(uint32_t va) {
     if (va < VM_WIN_LO || va >= VM_WIN_HI) return 0;
-    uint64_t *P2 = P2V(vs.pd); uint32_t di = va >> 21;
+    uint64_t *P2 = P2V(vsp->pd); uint32_t di = va >> 21;
     if (!(P2[di] & 1)) { uint32_t pt = vm_frame(); if (!pt) return 0; P2[di] = (uint64_t)pt | 7; }
     uint64_t *P1 = P2V(P2[di] & ~0xFFFull); uint32_t ti = (va >> 12) & 511;
     if (P1[ti] & 1) return 1;
     uint32_t f = vm_frame(); if (!f) return 0;
     P1[ti] = (uint64_t)f | 7;                                           /* present, writable, user */
-    if ((uint32_t)vs.nframes > vm_pages_peak) vm_pages_peak = (uint32_t)vs.nframes;
+    if ((uint32_t)vsp->nframes > vm_pages_peak) vm_pages_peak = (uint32_t)vsp->nframes;
     return 1;
 }
 static int vm_map_range(uint32_t lo, uint32_t hi) {
     for (uint32_t va = lo & ~0xFFFu; va < hi; va += 4096) if (!vm_map(va)) return 0;
     return 1;
 }
-static void vm_lazy(uint32_t lo, uint32_t hi) { if (vs.nlazy < 4) { vs.lazy_lo[vs.nlazy] = lo; vs.lazy_hi[vs.nlazy] = hi; vs.nlazy++; } }
-static void vm_enter(void) { write_cr3(vs.pml4); vs.active = 1; }
-static void vm_leave(void) {
-    write_cr3((uint64_t)(uintptr_t)pml4); vs.active = 0;
-    for (int i = 0; i < vs.nframes; i++) pmm_free(vs.frames[i]);       /* give every page back */
-    vs.nframes = 0; vs.nlazy = 0;
-}
+static void vm_lazy(uint32_t lo, uint32_t hi) { if (vsp->nlazy < 4) { vsp->lazy_lo[vsp->nlazy] = lo; vsp->lazy_hi[vsp->nlazy] = hi; vsp->nlazy++; } }
+static void vm_enter(void) { write_cr3(vsp->pml4); vsp->active = 1; }
+static void vm_kernel(void) { write_cr3((uint64_t)(uintptr_t)pml4); }
+static void vm_free(VSpace *s) { for (int i = 0; i < s->nframes; i++) pmm_free(s->frames[i]); s->nframes = 0; s->nlazy = 0; s->active = 0; }
+static void vm_leave(void) { vm_kernel(); vm_free(vsp); }        /* abandon a space being built */
 /* page fault: if the address is in the program's heap/stack range, give it a page and carry on */
 static int vm_fault(void) {
-    if (!vs.active) return 0;
+    if (!vsp || !vsp->active) return 0;
     uint64_t a = read_cr2();
-    for (int i = 0; i < vs.nlazy; i++)
-        if (a >= vs.lazy_lo[i] && a < vs.lazy_hi[i]) { vm_faults++; return vm_map((uint32_t)a & ~0xFFFu); }
+    for (int i = 0; i < vsp->nlazy; i++)
+        if (a >= vsp->lazy_lo[i] && a < vsp->lazy_hi[i]) { vm_faults++; return vm_map((uint32_t)a & ~0xFFFu); }
     return 0;
 }

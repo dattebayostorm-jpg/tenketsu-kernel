@@ -35,21 +35,21 @@ static void syscall_handler(struct regs *r) {
     if ((r->rax & 0xFF000000u) == 0x57000000u) { win_syscall(r); return; }      /* calls from Windows programs */
     int n = (int)r->rax; uint32_t a = r->rbx, b = r->rcx, c = r->rdx; int ret = -38;   /* -ENOSYS */
     switch (n) {
-    case 1: case 252: user_return((int)a); break;                              /* exit, exit_group */
+    case 1: case 252: task_exit((int)a); break;                                /* exit, exit_group */
     case 3: ret = 0; break;                                                    /* read: end of input */
     case 4: if (!uptr(b, c)) { ret = -14; break; } if (a == 1 || a == 2) { const char *p = (const char *)b; for (uint32_t i = 0; i < c; i++) putc(p[i]); ret = (int)c; } else ret = -9; break;
     case 146: if (!uptr(b, c * 8)) { ret = -14; break; } if (a == 1 || a == 2) { const uint32_t *iov = (const uint32_t *)b; ret = 0; for (uint32_t i = 0; i < c; i++) { const char *p = (const char *)iov[i * 2]; for (uint32_t k = 0; k < iov[i * 2 + 1]; k++) putc(p[k]); ret += (int)iov[i * 2 + 1]; } } else ret = -9; break;
-    case 20: ret = 1000 + (int)lin_runs; break;                                /* getpid */
+    case 20: ret = T[tcur].pid; break;                                         /* getpid */
     case 24: case 47: case 49: case 50: ret = 1000; break;                     /* getuid/getgid/geteuid/getegid */
-    case 45: if (a >= lin_brk0 && a < lin_brk0 + 32 * 1024 * 1024 && vm_map_range(lin_brk, a)) lin_brk = a; ret = (int)lin_brk; break;   /* brk: real pages */
+    case 45: { Task *t = &T[tcur]; if (a >= t->brk0 && a < t->brk0 + 32 * 1024 * 1024 && vm_map_range(t->brk, a)) t->brk = a; ret = (int)t->brk; break; }   /* brk: real pages */
     case 122: if (!uptr(a, 390)) { ret = -14; break; } {                                                                /* uname */
         char *u = (char *)a; for (int i = 0; i < 65 * 6; i++) u[i] = 0;
         scpy(u, "Tenketsu", 65); scpy(u + 65, "tenketsu", 65); scpy(u + 130, "0.3-linux-abi", 65);
         scpy(u + 195, "Tenketsu OS (from scratch)", 65); scpy(u + 260, "i686", 65); ret = 0; break; }
     case 13: ret = unix_time(); if (a) *(int *)a = ret; break;                 /* time */
     case 162: {                                                                /* nanosleep */
-        const int *ts = (const int *)a; uint32_t t = (uint32_t)(ts[0] * 100 + ts[1] / 10000000), t0 = ticks;
-        __asm__ volatile("sti"); while (ticks - t0 < t) __asm__ volatile("hlt"); __asm__ volatile("cli"); ret = 0; break; }
+        if (!uptr(a, 8)) { ret = -14; break; }
+        const int *ts = (const int *)(uintptr_t)a; task_sleep((uint32_t)(ts[0] * 100 + ts[1] / 10000000)); ret = 0; break; }   /* no CPU while asleep */
     case 54: ret = -25; break;                                                 /* ioctl: not a terminal device */
     case 243: case 258: ret = 0; break;                                        /* set_thread_area, set_tid_address */
     default: lin_unknown++; dbgn("linux: unknown system call ", (uint32_t)n); break;
@@ -72,6 +72,8 @@ static int linux_exec(const uint8_t *img, uint32_t size, const char *argv0) {
     }
     if (lo < VM_WIN_LO || hi + 0x2000000 > 0x3F000000u) { scpy(lin_err, "program is outside the program memory window", 80); return -1; }
     (void)memtop;
+    int ti = task_alloc(); if (ti < 0) { scpy(lin_err, "too many programs running (close one first)", 80); return -1; }
+    vsp = &vspaces[ti];
     if (!vm_new()) { scpy(lin_err, "out of memory", 80); return -1; }
     vm_enter();                                                   /* from here on, addresses are the program's own */
     int ok = 1;
@@ -82,7 +84,7 @@ static int linux_exec(const uint8_t *img, uint32_t size, const char *argv0) {
         ok = vm_map_range(va, va + msz);
         if (ok) kmemcpy((void *)(uintptr_t)va, img + off, fsz);  /* the rest of the pages is already zero */
     }
-    lin_brk0 = lin_brk = (hi + 0xFFF) & ~0xFFFu;
+    T[ti].brk0 = T[ti].brk = (hi + 0xFFF) & ~0xFFFu;
     uint32_t top = 0x3FF00000u, sp = top;                         /* stack: 64 KB now, up to 8 MB on demand */
     ok = ok && vm_map_range(top - 0x10000, top);
     vm_lazy(top - 0x800000, top);
@@ -94,12 +96,12 @@ static int linux_exec(const uint8_t *img, uint32_t size, const char *argv0) {
     sp -= sizeof(v); kmemcpy((void *)(uintptr_t)sp, v, sizeof(v));
     lin_runs++;
     dbg("linux: running "); dbg(argv0); dbg("\n");
-    user_deadline = ticks + 3000;
-    int code = user_run(entry, sp);
-    user_deadline = 0;
-    dbgn("linux: pages used ", (uint32_t)vs.nframes);
-    vm_leave();                                                   /* back to the kernel's view; free every page */
-    return code;
+    vm_kernel();                                                  /* back to the desktop's view; the program runs as a task */
+    uint32_t brk0 = T[ti].brk0;
+    int pid = task_start(ti, entry, sp, 0x23, argv0, 1);
+    T[ti].brk0 = T[ti].brk = brk0;
+    if (pid < 0) { vm_free(vsp); scpy(lin_err, "out of memory", 80); return -1; }
+    return pid;
 }
 static int linux_cmd(char *line) {
     if (kstreq(line, "linux") || kstreq(line, "bins")) {
@@ -109,11 +111,11 @@ static int linux_cmd(char *line) {
         return 1;
     }
     if (line[0] == '.' && line[1] == '/') {
+        int bg = bg_strip(line);
         for (int i = 0; i < NLBIN; i++) if (kstreq(line + 2, LBIN[i].name)) {
-            uint32_t t0 = ticks;
-            int code = linux_exec(LBIN[i].start, (uint32_t)(LBIN[i].end - LBIN[i].start), LBIN[i].name);
-            if (code < 0 && lin_err[0]) { puts("  "); puts(lin_err); putc(10); return 1; }
-            puts("  [exited with code "); if (code < 0) { putc(0x2D); putu((uint32_t)-code); } else putu((uint32_t)code); puts(" after "); putu((ticks - t0) * 10); puts(" ms]\n");
+            int pid = linux_exec(LBIN[i].start, (uint32_t)(LBIN[i].end - LBIN[i].start), LBIN[i].name);
+            if (pid < 0) { puts("  "); puts(lin_err); putc(10); return 1; }
+            task_launched(pid, bg);
             return 1;
         }
         puts("  no such program (type linux)\n"); return 1;

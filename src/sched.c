@@ -1,0 +1,116 @@
+/*
+ * Multitasking - written from scratch.
+ * Task 0 is the desktop (the kernel's main loop). Every Linux or Windows program is a task with its own kernel stack
+ * and its own address space (vm.c). Switching happens in the interrupt path: isr_handler returns the register frame
+ * of the task to resume, and isr_common restores it.
+ *  - programs are pre-empted by the timer (every 10 ms) so a busy program can never freeze the desktop
+ *  - the desktop hands the CPU over after every frame it draws (task_yield -> int 0x81)
+ *  - sleeping programs use no CPU; exited or crashed programs become zombies until the desktop cleans them up
+ */
+enum { T_FREE, T_READY, T_SLEEP, T_ZOMBIE };
+typedef struct {
+    int state, pid, kind, fg, code;                  /* kind: 1 Linux, 2 Windows */
+    char name[32];
+    uint64_t rsp, kstop; uint8_t *kstack;           /* saved register frame, kernel stack */
+    uint16_t fs; uint32_t wake, t0, brk0, brk, cpu_ticks;
+} Task;
+static Task T[NTASK];
+static int next_pid = 100;
+static uint32_t ctx_switches;
+static void sched_tick(void) { if (tcur) T[tcur].cpu_ticks++; }
+static void task_init(void) { T[0].state = T_READY; T[0].pid = 1; scpy(T[0].name, "desktop", 32); }
+static int task_alloc(void) {
+    for (int i = 1; i < NTASK; i++) if (T[i].state == T_FREE) return i;
+    return -1;
+}
+/* make task i runnable: its first "return from interrupt" jumps into the program in user mode */
+static int task_start(int i, uint32_t entry, uint32_t sp, uint16_t fs, const char *name, int kind) {
+    T[i].kstack = kmalloc(65536);
+    if (!T[i].kstack) return -1;
+    uint64_t top = ((uint64_t)(uintptr_t)T[i].kstack + 65536) & ~15ull;
+    struct regs *f = (struct regs *)(uintptr_t)(top - sizeof(struct regs));
+    for (uint32_t k = 0; k < sizeof(struct regs); k++) ((uint8_t *)f)[k] = 0;
+    f->rip = entry; f->cs = 0x1B; f->rflags = 0x202; f->rsp = sp; f->ss = 0x23;
+    T[i].rsp = (uint64_t)(uintptr_t)f; T[i].kstop = top; T[i].fs = fs; T[i].kind = kind;
+    T[i].pid = next_pid++; T[i].t0 = ticks; T[i].code = 0; T[i].fg = 0; T[i].cpu_ticks = 0;
+    scpy(T[i].name, name, 32);
+    T[i].state = T_READY;
+    return T[i].pid;
+}
+static void task_exit(int code) { if (tcur) { T[tcur].code = code; T[tcur].state = T_ZOMBIE; need_resched = 1; } }
+static void task_sleep(uint32_t t) { if (tcur) { T[tcur].wake = ticks + t; T[tcur].state = T_SLEEP; need_resched = 1; } }
+static int tasks_alive(void) { int n = 0; for (int i = 1; i < NTASK; i++) if (T[i].state == T_READY || T[i].state == T_SLEEP) n++; return n; }
+static void task_yield(void) { for (int i = 1; i < NTASK; i++) if (T[i].state != T_FREE) { __asm__ volatile("int $0x81"); return; } }
+/* pick the next task and switch to it (called from the interrupt path) */
+static struct regs *sched_switch(struct regs *r) {
+    T[tcur].rsp = (uint64_t)(uintptr_t)r;
+    for (int i = 1; i < NTASK; i++) if (T[i].state == T_SLEEP && (int32_t)(ticks - T[i].wake) >= 0) T[i].state = T_READY;
+    static int last_user;
+    int n = 0;                                                   /* after a program: always back to the desktop */
+    if (tcur == 0)                                               /* from the desktop: next program, round robin */
+        for (int k = 1; k <= NTASK; k++) { int j = (last_user + k) % NTASK; if (j && T[j].state == T_READY) { n = j; break; } }
+    if (n) last_user = n;
+    if (n != tcur) ctx_switches++;
+    tcur = n;
+    if (n == 0) { vm_kernel(); vsp = 0; }
+    else {
+        vsp = &vspaces[n]; write_cr3(vsp->pml4);
+        tss.rsp0 = T[n].kstop;                                   /* where the CPU puts this program's interrupts */
+        __asm__ volatile("mov %0, %%ds; mov %0, %%es; mov %0, %%gs" : : "r"((uint16_t)0x23));
+        __asm__ volatile("mov %0, %%fs" : : "r"(T[n].fs));
+    }
+    return (struct regs *)(uintptr_t)T[n].rsp;
+}
+static int task_find(int pid) { for (int i = 1; i < NTASK; i++) if (T[i].state != T_FREE && T[i].pid == pid) return i; return -1; }
+static void term_prompt(void);
+/* desktop side: clean up finished programs and report them in the terminal */
+static void tasks_reap(void) {
+    for (int i = 1; i < NTASK; i++) {
+        if (T[i].state != T_ZOMBIE) continue;
+        if (T[i].fg) {
+            puts("  [exited with code "); if (T[i].code < 0) { putc('-'); putu((uint32_t)-T[i].code); } else putu((uint32_t)T[i].code);
+            puts(" after "); putu((ticks - T[i].t0) * 10); puts(" ms]\n");
+            if (term_fg_pid == T[i].pid) { term_fg_pid = 0; term_prompt(); }
+        } else { puts("  [background "); puts(T[i].name); puts(" finished, code "); if (T[i].code < 0) putc('-'); putu((uint32_t)(T[i].code < 0 ? -T[i].code : T[i].code)); puts("]"); putc(10); }
+        dbg("task: "); dbg(T[i].name); dbgn(" exited, pages freed: ", (uint32_t)vspaces[i].nframes);
+        vm_free(&vspaces[i]); kfree(T[i].kstack); T[i].kstack = 0; T[i].state = T_FREE;
+    }
+}
+static void task_kill(int i, int code);
+static void term_stop_fg(void) { int i = task_find(term_fg_pid); if (i > 0) { puts("^C"); putc(10); task_kill(i, -9); } }
+static void task_kill(int i, int code) {
+    if (i <= 0 || T[i].state == T_FREE || T[i].state == T_ZOMBIE) return;
+    T[i].code = code; T[i].state = T_ZOMBIE;
+}
+/* "prog &" runs in the background; otherwise the terminal waits for it (the rest of the desktop keeps running) */
+static int bg_strip(char *line) {
+    int L = (int)kstrlen(line); if (L < 2 || line[L - 1] != '&') return 0;
+    line[--L] = 0; while (L && line[L - 1] == ' ') line[--L] = 0;
+    return 1;
+}
+static void task_launched(int pid, int bg) {
+    if (bg) { puts("  [started in the background, pid "); putu((uint32_t)pid); puts("]"); putc(10); return; }
+    int i = task_find(pid); if (i > 0) { T[i].fg = 1; term_fg_pid = pid; }
+}
+static void task_foreground(int pid) { int i = task_find(pid); if (i > 0) { T[i].fg = 1; term_fg_pid = pid; } }
+static int tasks_cmd(char *line) {
+    if (kstreq(line, "tasks") || kstreq(line, "top")) {
+        puts("  PID   STATE     PAGES  CPU ms  NAME\n");
+        for (int i = 0; i < NTASK; i++) {
+            if (T[i].state == T_FREE) continue;
+            puts("  "); putu((uint32_t)T[i].pid); puts(T[i].pid < 10 ? "     " : T[i].pid < 100 ? "    " : "   ");
+            puts(T[i].state == T_READY ? "running   " : T[i].state == T_SLEEP ? "sleeping  " : "finished  ");
+            uint32_t pg = i ? (uint32_t)vspaces[i].nframes : 0; putu(pg); puts(pg < 10 ? "      " : pg < 100 ? "     " : "    ");
+            putu(T[i].cpu_ticks * 10); puts("     "); puts(T[i].name); putc(10);
+        }
+        puts("  task switches so far: "); putu(ctx_switches); putc(10);
+        return 1;
+    }
+    if (kstarts(line, "kill ")) {
+        int pid = 0; for (const char *p = line + 5; *p >= '0' && *p <= '9'; p++) pid = pid * 10 + (*p - '0');
+        int i = task_find(pid);
+        if (i <= 0) puts("  no such program\n"); else { task_kill(i, -9); puts("  stopped "); puts(T[i].name); putc(10); }
+        return 1;
+    }
+    return 0;
+}

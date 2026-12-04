@@ -41,7 +41,7 @@ static void win_syscall(struct regs *r) {
     uint32_t n = r->rax & 0xFFFF, a = r->rbx, b = r->rcx, ret = 0;
     switch (n) {
     case W_WRITE: if (!uptr(a, b)) break; { const char *p = (const char *)a; for (uint32_t i = 0; i < b; i++) if (p[i] != '\r') putc(p[i]); ret = b; break; }
-    case W_EXIT: user_deadline = 0; user_return((int)a); break;
+    case W_EXIT: task_exit((int)a); break;
     case W_TICKS: ret = ticks; break;
     case W_UNIX: ret = (uint32_t)unix_time(); break;
     case W_FFIND: if (!uptr(a, 1)) { ret = (uint32_t)-1; break; } ret = (uint32_t)fs_find((const char *)UP(a)); break;
@@ -57,11 +57,7 @@ static void win_syscall(struct regs *r) {
         else if (q->op == 1) { for (; k < q->n && q->pos + k < FMAX - 1; k++) F->data[q->pos + k] = buf[k]; if (q->pos + k > F->len) { F->len = q->pos + k; F->data[F->len] = 0; } }
         else { F->len = 0; F->data[0] = 0; }
         ret = (uint32_t)k; break; }
-    case W_SLEEP: {
-        uint32_t t = (a + 9) / 10, t0 = ticks;
-        __asm__ volatile("sti");
-        while (ticks - t0 < t && (!user_deadline || (int32_t)(ticks - user_deadline) < 0)) __asm__ volatile("hlt");
-        __asm__ volatile("cli"); break; }
+    case W_SLEEP: task_sleep((a + 9) / 10); break;          /* no CPU while asleep */
     case W_BEEP: {
         uint32_t t0 = ticks, t = (b + 9) / 10; if (t > 300) t = 300;
         beep_on(a); __asm__ volatile("sti"); while (ticks - t0 < t) __asm__ volatile("hlt");
@@ -79,7 +75,7 @@ static void win_syscall(struct regs *r) {
         puts("\n  [Tenketsu: this program called "); puts(a < (uint32_t)nmiss ? wmiss[a] : "?");
         puts(", a Windows function Tenketsu does not have yet - stopped it safely]\n");
         dbg("win32: missing "); dbg(a < (uint32_t)nmiss ? wmiss[a] : "?"); dbg("\n");
-        user_deadline = 0; user_return(-2); break;
+        task_exit(-2); break;
     }
     r->rax = ret;
 }
@@ -90,9 +86,8 @@ static void user_crash(struct regs *r) {
     puts("\n  [the program crashed: "); puts(r->int_no < 20 ? EXC[r->int_no] : "exception"); puts(" at 0x"); puts(h);
     puts(" - Tenketsu stopped it; the system is fine]\n");
     dbg("user program crashed: "); dbg(r->int_no < 20 ? EXC[r->int_no] : "?"); dbg(" eip="); dbg(h); dbg("\n");
-    user_deadline = 0; user_return(-1);
+    task_exit(-1);
 }
-static void user_timeout(void) { puts("\n  [stopped: the program ran for more than 30 seconds]\n"); dbg("user program timed out\n"); user_deadline = 0; user_return(-3); }
 
 /* ---------------------------------------------------------------- PE loader */
 static char win_err[96];
@@ -119,6 +114,8 @@ static int win_exec(const uint8_t *img, uint32_t size, const char *name, const c
         if (base + need > WU_ADDR) { scpy(win_err, "this program is too big for Tenketsu's memory for now", 96); return -1; }
     }
     (void)memtop;
+    int ti = task_alloc(); if (ti < 0) { scpy(win_err, "too many programs running (close one first)", 96); return -1; }
+    vsp = &vspaces[ti];
     if (!vm_new()) { scpy(win_err, "out of memory", 96); return -1; }
     vm_enter();                                               /* from here on: the program's own protected address space */
     uint32_t rsz = (uint32_t)(_binary_win32u_bin_end - _binary_win32u_bin_start);
@@ -183,13 +180,11 @@ static int win_exec(const uint8_t *img, uint32_t size, const char *name, const c
     gdt_set(7, hdr->teb, 0xFFF, 0xF2, 0x40);                  /* FS:0 = the runtime's thread block, like Windows */
     uint32_t sp = (top - 64) & ~15u; sp -= 4; *(uint32_t *)UP(sp) = 0;   /* wu_start never returns */
     dbg("win32: running "); dbg(name); dbg(subsys == 2 ? " (windows app)\n" : " (console)\n");
-    user_fs = 0x3B; user_deadline = ticks + 3000;
     vm_lazy(c->heap_lo, c->heap_hi); vm_lazy(top - 0x800000, top);   /* heap + stack: pages on first touch */
-    int code = user_run(hdr->start, sp);
-    user_fs = 0x23; user_deadline = 0;
-    dbgn("win32: exit code ", (uint32_t)code); dbgn("win32: pages used ", (uint32_t)vs.nframes); dbgn("win32: page faults served ", vm_faults);
-    vm_leave();
-    return code;
+    vm_kernel();                                              /* back to the desktop's view; the program runs as a task */
+    int pid = task_start(ti, hdr->start, sp, 0x3B, name, 2);
+    if (pid < 0) { vm_free(vsp); scpy(win_err, "out of memory", 96); return -1; }
+    return pid;
 }
 
 /* ---------------------------------------------------------------- programs list, install, terminal commands */
@@ -231,6 +226,7 @@ static int win_cmd(char *line) {
         notify("Program installed", nm);
         return 1;
     }
+    int bg = bg_strip(line);
     char nm[48]; const char *p = line;
     if (p[0] == '.' && p[1] == '/') p += 2;
     if (kstarts(p, "start ")) p += 6;
@@ -239,11 +235,9 @@ static int win_cmd(char *line) {
     if (!w_endexe(nm, k)) return 0;
     const char *args = p + k; while (*args == ' ') args++;
     for (int i = 0; i < nwprog; i++) if (wieq(WPROG[i].name, nm)) {
-        uint32_t t0 = ticks;
-        int code = win_exec(WPROG[i].img, WPROG[i].size, WPROG[i].name, args);
-        if (code == -1 && win_err[0]) { puts("  "); puts(win_err); putc(10); return 1; }
-        puts("  [exited with code "); if (code < 0) { putc('-'); putu((uint32_t)-code); } else putu((uint32_t)code);
-        puts(" after "); putu((ticks - t0) * 10); puts(" ms]\n");
+        int pid = win_exec(WPROG[i].img, WPROG[i].size, WPROG[i].name, args);
+        if (pid < 0) { puts("  "); puts(win_err); putc(10); return 1; }
+        task_launched(pid, bg);
         return 1;
     }
     puts("  "); puts(nm); puts(" is not installed (type exe to see programs)\n");

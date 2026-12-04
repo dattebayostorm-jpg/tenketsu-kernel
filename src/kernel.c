@@ -110,7 +110,7 @@ extern void idt_load(uint64_t);
 struct regs { uint64_t r15, r14, r13, r12, r11, r10, r9, r8, rbp, rdi, rsi, rdx, rcx, rbx, rax, int_no, err, rip, cs, rflags, rsp, ss; };
 
 #define ISRS X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17) X(18) X(19) \
-             X(32) X(33) X(34) X(35) X(36) X(37) X(38) X(39) X(40) X(41) X(42) X(43) X(44) X(45) X(46) X(47) X(128)
+             X(32) X(33) X(34) X(35) X(36) X(37) X(38) X(39) X(40) X(41) X(42) X(43) X(44) X(45) X(46) X(47) X(128) X(129)
 #define X(n) extern void isr##n(void);
 ISRS
 #undef X
@@ -216,7 +216,9 @@ static void kb_irq(void) {
     if (c) { kbuf[khead++] = c; }
 }
 static int haskey(void) { return khead != ktail; }
-static char getch(void) { while (khead == ktail) __asm__ volatile("hlt"); return kbuf[ktail++]; }
+static void task_yield(void);
+static void tasks_reap(void);
+static char getch(void) { while (khead == ktail) { tasks_reap(); task_yield(); __asm__ volatile("hlt"); } return kbuf[ktail++]; }
 
 /* ------------------------------------------------------------------ mouse (PS/2) */
 static volatile int mx, my, mbtn, mmoved, mwheel; static int mplen = 3;
@@ -276,9 +278,10 @@ static const char *EXC[] = { "Divide by zero", "Debug", "NMI", "Breakpoint", "Ov
 static int gfx_on;
 static void panic_screen(const char *msg, uint32_t err);
 static void syscall_handler(struct regs *r);
-static uint32_t user_deadline;                   /* user programs (Linux/Windows) are stopped after this tick */
 static void user_crash(struct regs *r);
-static void user_timeout(void);
+static int tcur, need_resched;                   /* multitasking (sched.c) */
+static struct regs *sched_switch(struct regs *r);
+static void sched_tick(void);
 static int vm_fault(void);
 static void ser_hex(const char *label, uint64_t v) {     /* crash details to the serial port (COM1), for debugging */
     for (const char *p = label; *p; p++) { while (!(inb(0x3F8 + 5) & 0x20)) ; outb(0x3F8, (uint8_t)*p); }
@@ -286,17 +289,23 @@ static void ser_hex(const char *label, uint64_t v) {     /* crash details to the
     while (!(inb(0x3F8 + 5) & 0x20)) ;
     outb(0x3F8, 10);
 }
-void isr_handler(struct regs *r) {
-    if (r->int_no == 128) { syscall_handler(r); return; }
-    if (r->int_no == 14 && vm_fault()) return;                 /* demand paging: first touch of heap/stack */
-    if (r->int_no < 32 && (r->cs & 3) == 3) user_crash(r);      /* a user program crashed: stop just that program */
-    if (r->int_no < 32) { ser_hex("PANIC int=", r->int_no); ser_hex("PANIC rip=", r->rip); ser_hex("PANIC rsp=", r->rsp); ser_hex("PANIC err=", r->err); }
-    if (r->int_no < 32) { panic_screen(r->int_no < 20 ? EXC[r->int_no] : "exception", r->err); for (;;) __asm__ volatile("cli; hlt"); }
-    if (r->int_no == 32) { ticks++; if (user_deadline && (r->cs & 3) == 3 && (int32_t)(ticks - user_deadline) > 0) { outb(0x20, 0x20); user_timeout(); } }
-    else if (r->int_no == 33) kb_irq();
-    else if (r->int_no == 44) mouse_irq();
-    if (r->int_no >= 40) outb(0xA0, 0x20);
-    outb(0x20, 0x20);                    /* tell the PIC we're done */
+struct regs *isr_handler(struct regs *r) {        /* returns the register frame to resume (maybe another task's) */
+    if (r->int_no == 128) syscall_handler(r);
+    else if (r->int_no == 129) need_resched = 1;                   /* the desktop hands the CPU to programs */
+    else if (r->int_no == 14 && vm_fault()) { }                    /* demand paging: first touch of heap/stack */
+    else if (r->int_no < 32 && (r->cs & 3) == 3) user_crash(r);   /* a program crashed: stop just that program */
+    else if (r->int_no < 32) {
+        ser_hex("PANIC int=", r->int_no); ser_hex("PANIC rip=", r->rip); ser_hex("PANIC rsp=", r->rsp); ser_hex("PANIC err=", r->err);
+        panic_screen(r->int_no < 20 ? EXC[r->int_no] : "exception", r->err); for (;;) __asm__ volatile("cli; hlt");
+    } else {
+        if (r->int_no == 32) { ticks++; sched_tick(); if (tcur && (r->cs & 3) == 3) need_resched = 1; }   /* pre-empt programs */
+        else if (r->int_no == 33) kb_irq();
+        else if (r->int_no == 44) mouse_irq();
+        if (r->int_no >= 40) outb(0xA0, 0x20);
+        outb(0x20, 0x20);                    /* tell the PIC we're done */
+    }
+    if (need_resched) { need_resched = 0; return sched_switch(r); }
+    return r;
 }
 
 /* ------------------------------------------------------------------ real-time clock (CMOS) */

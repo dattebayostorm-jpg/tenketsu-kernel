@@ -54,6 +54,8 @@ ISR_NOERR 46
 ISR_NOERR 47
 /* system calls from 32-bit user programs (Linux and Windows): int 0x80 */
 ISR_NOERR 128
+/* the desktop yields the CPU to programs: int 0x81 (kernel only) */
+ISR_NOERR 129
 
 isr_common:
     push %rax
@@ -74,6 +76,7 @@ isr_common:
     mov %rsp, %rdi            /* struct regs * */
     cld
     call isr_handler
+    mov %rax, %rsp            /* resume this frame: same task, or the next one */
     pop %r15
     pop %r14
     pop %r13

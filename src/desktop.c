@@ -379,9 +379,12 @@ static void term_open(void) {
 static int (*tsh_key_hook)(char);
 static void tsh_line(char *line0);
 static int tsh_meta(const char *l) { for (; *l; l++) if (*l == '|' || *l == '>' || *l == '$') return 1; return 0; }
+static int term_fg_pid;
+static void term_stop_fg(void);
 static void term_key(char c) {
+    if (term_fg_pid) { if (c == 0x16) term_stop_fg(); return; }   /* a program is running here: Ctrl+C stops it */
     if (tsh_key_hook && tsh_key_hook(c)) return;
-    if (c == '\n') { tlin[tlen] = 0; term_newline(); if (tsh_meta(tlin)) tsh_line(tlin); else run_cmd(tlin); tlen = 0; term_prompt(); }
+    if (c == '\n') { tlin[tlen] = 0; term_newline(); if (tsh_meta(tlin)) tsh_line(tlin); else run_cmd(tlin); tlen = 0; if (!term_fg_pid) term_prompt(); }
     else if (c == '\b') { if (tlen) { tlen--; term_putc('\b'); } }
     else if (c >= ' ' && c < 127 && tlen < 120) { tlin[tlen++] = c; term_putc(c); }
 }
@@ -1382,11 +1385,13 @@ static void on_release(int x, int y) {
 }
 
 #include "tsh.c"
+#include "sched.c"
 #include "linux.c"
 #include "win32.c"
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
     if (acct_cmd(line)) return 1;
+    if (tasks_cmd(line)) return 1;
     if (linux_cmd(line)) return 1;
     if (win_cmd(line)) return 1;
     if (tsh_extra(line)) return 1;
@@ -1526,6 +1531,8 @@ static void desktop(void) {
             else blit(&IMG_CURSOR, mx - 1, my - 1, 255);
             flip(); frames++;
         }
+        tasks_reap();                                 /* report + clean up finished programs */
+        task_yield();                                 /* let running programs use the CPU */
         __asm__ volatile("hlt");
     }
 }
@@ -1541,6 +1548,7 @@ void kmain(uint32_t magic, struct mb_info *mb) {
     mem_total_kb = (ok && (mb->flags & 1)) ? mb->mem_upper + 1024 : 0;
     heap = heap_start = ((uint32_t)kernel_end + 0xFFF) & ~0xFFFu;
     stack_guard_init();
+    task_init();
     pmm_init();
     if (ok && (mb->flags & (1 << 12)) && mb->fb_type == 1 && mb->fb_bpp == 32 && mb->fb_addr < 0xFFFFFFFFull) {
         fb = (uint32_t *)(uint32_t)mb->fb_addr; FW = (int)mb->fb_width; FH = (int)mb->fb_height; FPITCH = (int)(mb->fb_pitch / 4);
