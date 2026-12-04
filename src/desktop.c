@@ -1397,12 +1397,14 @@ static void on_release(int x, int y) {
 #include "sched.c"
 #include "linux.c"
 #include "vfs.c"
+#include "usb.c"
 #include "fat.c"
 #include "win32.c"
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
     if (acct_cmd(line)) return 1;
     if (tasks_cmd(line)) return 1;
+    if (usb_cmd(line)) return 1;
     if (fat_cmd(line)) return 1;
     if (vfs_cmd(line)) return 1;
     if (linux_cmd(line)) return 1;
@@ -1449,6 +1451,7 @@ static void desktop(void) {
     gfx_on = 1;
     MW = FW; MH = FH;
     mouse_init();
+    usb_init();                                       /* USB keyboard, mouse and pen drives */
     cpu_detect();
     WALLS[0] = (const uint32_t *)_binary_wall0_raw_start; BLURS[0] = (const uint32_t *)_binary_wall0b_raw_start;
     WALLS[1] = (const uint32_t *)_binary_wall1_raw_start; BLURS[1] = (const uint32_t *)_binary_wall1b_raw_start;
@@ -1544,6 +1547,7 @@ static void desktop(void) {
             else blit(&IMG_CURSOR, mx - 1, my - 1, 255);
             flip(); frames++;
         }
+        usb_poll();                                   /* USB keyboard / mouse reports */
         tasks_reap();                                 /* report + clean up finished programs */
         task_yield();                                 /* let running programs use the CPU */
         __asm__ volatile("hlt");

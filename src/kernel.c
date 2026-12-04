@@ -167,8 +167,9 @@ enum { SC_NONE, SC_WIN_D, SC_WIN_E, SC_WIN_L, SC_WIN_DOT, SC_WIN_V, SC_WIN_LEFT,
        SC_ALT_TAB, SC_ALT_F4, SC_CTRL_ALT_DEL, SC_PRTSC, SC_WIN, SC_CTRL_V, SC_ALT_UP, SC_ALT_SHIFT_TAB, SC_WIN_I, SC_WIN_A, SC_WIN_N, SC_WIN_PLUS, SC_WIN_MINUS, SC_WIN_CTRL_O, SC_F2, SC_CTRL_SHIFT_C };
 static volatile uint8_t scq[32]; static volatile uint8_t sc_head, sc_tail;
 static void sc_push(int s) { uint8_t n = (uint8_t)((sc_head + 1) & 31); if (n != sc_tail) { scq[sc_head] = (uint8_t)s; sc_head = n; } }
-static void kb_irq(void) {
-    uint8_t sc = inb(0x60);
+static void kb_feed(uint8_t sc);
+static void kb_irq(void) { kb_feed(inb(0x60)); }
+static void kb_feed(uint8_t sc) {                   /* one scancode, from the PS/2 keyboard or translated from USB */
     if (sc == 0xE0) { e0 = 1; return; }
     int ext = e0; e0 = 0;
     int rel = sc & 0x80; uint8_t k = sc & 0x7F;
@@ -246,6 +247,7 @@ static void mouse_init(void) {
     mx = MW / 2; my = MH / 2; mcycle = 0;
     __asm__ volatile("sti");
 }
+static void mouse_feed(int dx, int dy, int nb, int wheel);
 static void mouse_irq(void) {
     uint8_t st = inb(0x64);
     if (!(st & 1)) return;                                 /* nothing to read */
@@ -259,11 +261,14 @@ static void mouse_irq(void) {
     if (mpkt[0] & 0xC0) return;                            /* overflow: drop it */
     int dx = (int)mpkt[1] - ((mpkt[0] << 4) & 0x100);
     int dy = (int)mpkt[2] - ((mpkt[0] << 3) & 0x100);
-    int x = mx + dx, y = my - dy;
+    mouse_feed(dx, -dy, mpkt[0] & 7, mplen == 4 ? ((int)(mpkt[3] & 0x0F) ^ 8) - 8 : 0);
+}
+static void mouse_feed(int dx, int dy, int nb, int wheel) {   /* movement from PS/2 or USB (dy: down is positive) */
+    int x = mx + dx, y = my + dy;
     if (x < 0) x = 0; if (y < 0) y = 0; if (x >= MW) x = MW - 1; if (y >= MH) y = MH - 1;
-    int nb = mpkt[0] & 7, ob = mbtn;
+    int ob = mbtn;
     mx = x; my = y; mbtn = nb; mmoved = 1;
-    if (mplen == 4) { int z = (int)(mpkt[3] & 0x0F); if (z & 8) z -= 16; mwheel += z; }
+    mwheel += wheel;
     /* queue button changes so a quick click is never lost, however long a frame takes to draw */
     for (int b = 0; b < 2; b++) if ((nb ^ ob) & (1 << b)) {
         uint8_t n = (uint8_t)(mev_head + 1);

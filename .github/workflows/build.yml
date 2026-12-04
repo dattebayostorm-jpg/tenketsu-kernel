@@ -17,6 +17,8 @@ jobs:
         run: readelf -lS build/tenketsu.kernel | grep -vE '^\s*$' | head -40; nm -n build/tenketsu.kernel | awk '$1 >= "01be0000" && $1 <= "01bf4000"' | head -20; nm -n build/tenketsu.kernel | grep -E 'kernel_end|_binary_.*_exe_start' 
       - name: Boot it in QEMU, use the desktop, record a video
         run: bash tools/demo.sh tenketsu-kernel.iso
+      - name: USB keyboard and mouse test
+        run: python3 tools/usbtest.py tenketsu-kernel.iso || true
       - name: Explain a kernel panic (if any)
         if: always()
         run: echo SERIAL; head -c 3000 /tmp/serial.log || true; echo; echo QEMULOG; grep -m3 -B2 -A40 'Triple fault\|CPU Reset' /tmp/qemu.log | head -120 || true; grep PANIC /tmp/serial.log || true; rip=$(grep -o 'PANIC rip=[0-9A-F]*' /tmp/serial.log | head -1 | cut -d= -f2); if [ -n "$rip" ]; then addr2line -f -i -e build/tenketsu.kernel 0x$rip; objdump -d build/tenketsu.kernel --start-address=0x$rip --stop-address=$(printf '0x%x' $((0x$rip + 16))) | tail -4; fi

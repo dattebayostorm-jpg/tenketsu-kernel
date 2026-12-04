@@ -7,11 +7,15 @@
 static int fat_ok; static uint32_t fat_part, fat_spc, fat_res, fat_nfats, fat_fatsz, fat_root, fat_data, fat_sectors;
 static char fat_label[12];
 static uint8_t fsec[512];
-static int fat_rd(uint32_t lba, uint8_t *buf) { int d = ata_drv; ata_drv = 1; int r = ata_rw_n(lba, buf, 1, 0); ata_drv = d; return r; }
+static int fat_rd(uint32_t lba, uint8_t *buf) {        /* a USB pen drive if there is one, else the second disk */
+    if (usb_msd) return usb_disk_read(lba, buf, 1);
+    int d = ata_drv; ata_drv = 1; int r = ata_rw_n(lba, buf, 1, 0); ata_drv = d; return r;
+}
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static int fat_mount(void) {
-    int d = ata_drv; uint32_t keep = stor_sectors; ata_drv = 1;
-    int has = ata_identify(); fat_sectors = stor_sectors; stor_sectors = keep; ata_drv = d;
+    int has;
+    if (usb_msd) { has = 1; fat_sectors = usb_msd_blocks; }
+    else { int d = ata_drv; uint32_t keep = stor_sectors; ata_drv = 1; has = ata_identify(); fat_sectors = stor_sectors; stor_sectors = keep; ata_drv = d; }
     if (!has) return 0;
     if (!fat_rd(0, fsec)) return 0;
     fat_part = 0;
