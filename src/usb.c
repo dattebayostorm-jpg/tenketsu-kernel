@@ -114,7 +114,7 @@ static int x_cmd(uint64_t p, uint32_t s, uint32_t c) {
 }
 
 /* ---------------------------------------------------------------- control transfers on endpoint 0 */
-static int ctrl(UDev *d, uint8_t rt, uint8_t rq, uint16_t val, uint16_t idx, void *buf, uint16_t len) {
+static int usb_ctrl(UDev *d, uint8_t rt, uint8_t rq, uint16_t val, uint16_t idx, void *buf, uint16_t len) {
     uint64_t setup = (uint64_t)rt | ((uint64_t)rq << 8) | ((uint64_t)val << 16) | ((uint64_t)idx << 32) | ((uint64_t)len << 48);
     int in = (rt & 0x80) != 0;
     ring_put(&d->ep0, setup, 8, (2u << 10) | (1u << 6) | (len ? (in ? 3u : 2u) << 16 : 0));
@@ -191,11 +191,11 @@ static void usb_device(int port, int speed) {
     uint64_t dq = (uint64_t)(uintptr_t)d->ep0.base | 1; ep[2] = (uint32_t)dq; ep[3] = (uint32_t)(dq >> 32); ep[4] = 8;
     if (!x_cmd((uint64_t)(uintptr_t)d->ictx, 0, (11u << 10) | ((uint32_t)d->slot << 24))) { dbg("usb: address failed\n"); d->used = 0; return; }
     uint8_t *buf = kmalloc_a(512, 64);
-    if (!ctrl(d, 0x80, 6, 0x0100, 0, buf, 18)) { dbg("usb: no device descriptor\n"); return; }
+    if (!usb_ctrl(d, 0x80, 6, 0x0100, 0, buf, 18)) { dbg("usb: no device descriptor\n"); return; }
     uint16_t vid = (uint16_t)(buf[8] | (buf[9] << 8)), pid = (uint16_t)(buf[10] | (buf[11] << 8));
-    if (!ctrl(d, 0x80, 6, 0x0200, 0, buf, 9)) return;
+    if (!usb_ctrl(d, 0x80, 6, 0x0200, 0, buf, 9)) return;
     uint16_t tot = (uint16_t)(buf[2] | (buf[3] << 8)); if (tot > 512) tot = 512;
-    if (!ctrl(d, 0x80, 6, 0x0200, 0, buf, tot)) return;
+    if (!usb_ctrl(d, 0x80, 6, 0x0200, 0, buf, tot)) return;
     uint8_t cfg = buf[5];
     int icls = -1, isub = 0, iproto = 0, inum = 0; int ein = 0, eout = 0, eint = 0, mps_in = 0, mps_out = 0, mps_int = 0, ivl = 0;
     for (int o = 0; o + 2 <= tot && buf[o]; o += buf[o]) {
@@ -207,12 +207,12 @@ static void usb_device(int port, int speed) {
             if (at == 2 && !(a & 0x80) && !eout) { eout = a & 15; mps_out = m; }
         }
     }
-    ctrl(d, 0x00, 9, cfg, 0, 0, 0);                                                    /* SET_CONFIGURATION */
+    usb_ctrl(d, 0x00, 9, cfg, 0, 0, 0);                                                    /* SET_CONFIGURATION */
     char vb[12]; num_str(vid, vb); char pb[12]; num_str(pid, pb);
     if (icls == 3 && eint && (iproto == 1 || iproto == 2)) {                           /* HID keyboard / mouse */
         d->kind = iproto; d->in_dci = eint * 2 + 1; d->in_mps = mps_int > 8 ? 8 : mps_int;
-        ctrl(d, 0x21, 0x0B, 0, (uint16_t)inum, 0, 0);                                    /* SET_PROTOCOL: boot */
-        ctrl(d, 0x21, 0x0A, 0, (uint16_t)inum, 0, 0);                                    /* SET_IDLE */
+        usb_ctrl(d, 0x21, 0x0B, 0, (uint16_t)inum, 0, 0);                                    /* SET_PROTOCOL: boot */
+        usb_ctrl(d, 0x21, 0x0A, 0, (uint16_t)inum, 0, 0);                                    /* SET_IDLE */
         int iv = speed >= 3 ? (ivl ? ivl - 1 : 0) : 6;                                   /* ~8 ms polling */
         if (ep_add(d, d->in_dci, 7, mps_int, iv, &d->in)) {
             d->ibuf = kmalloc_a(64, 64);
