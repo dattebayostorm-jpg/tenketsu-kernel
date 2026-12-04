@@ -344,7 +344,7 @@ extern uint8_t stack_bottom[];
 /* fill the unused part of the kernel stack with a pattern so we can measure the deepest use */
 static void stack_guard_init(void) { uint8_t *sp; sp = (uint8_t *)__builtin_frame_address(0); for (uint8_t *p = stack_bottom; p < sp - 256; p++) *p = 0x5A; }
 static uint32_t stack_used(void) { uint32_t i = 0; while (i < 1048576 && stack_bottom[i] == 0x5A) i++; return 1048576 - i; }
-static void *kmalloc(uint32_t n) { heap = (heap + 15) & ~15u; void *p = (void *)heap; heap += n; return p; }
+#include "mm.c"
 
 /* ------------------------------------------------------------------ the shell (tsh): works in text mode and in the Terminal app */
 static int want_open = -1;              /* "open paint" in the Terminal asks the desktop to open an app */
@@ -405,6 +405,8 @@ static void run_cmd(char *line) {
     } else if (kstreq(line, "mem")) {
         puts("  RAM: "); putu(mem_total_kb / 1024); puts(" MB\n  kernel ends at "); puthex((uint32_t)kernel_end);
         puts("\n  heap used:     "); putu((heap - heap_start) / 1024); puts(" KB\n");
+        puts("  heap reusable: "); putu(kheap_free_bytes() / 1024); puts(" KB in freed blocks ("); putu(kh_live); puts(" live blocks)\n");
+        puts("  page frames:   "); putu(pmm_total - pmm_used); puts(" free of "); putu(pmm_total); puts(" (4 KB each)\n");
     } else if (kstreq(line, "uptime")) { puts("  "); show_uptime(); putc('\n');
     } else if (kstreq(line, "date")) { show_date();
     } else if (kstreq(line, "sysinfo") || kstreq(line, "neofetch")) { sysinfo();

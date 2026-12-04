@@ -1448,6 +1448,7 @@ static void desktop(void) {
     fs_init();
     stor_init();
     acct_load();
+    dbg(mm_selftest() ? "memory manager self-test: PASS" : "memory manager self-test: FAIL"); dbgn("  free page frames: ", pmm_total - pmm_used);
     { int r = crypto_selftest(); dbg("Tenketsu crypto self-test: "); dbg(r == 31 ? "ALL PASS" : "FAIL"); dbgn("  mask=", (uint32_t)r); }
     outc = term_putc; clearfn = term_clear; out_width = TCOLS; extra_cmd = term_extra; tsh_key_hook = tsh_key;
     splash();
@@ -1540,6 +1541,7 @@ void kmain(uint32_t magic, struct mb_info *mb) {
     mem_total_kb = (ok && (mb->flags & 1)) ? mb->mem_upper + 1024 : 0;
     heap = heap_start = ((uint32_t)kernel_end + 0xFFF) & ~0xFFFu;
     stack_guard_init();
+    pmm_init();
     if (ok && (mb->flags & (1 << 12)) && mb->fb_type == 1 && mb->fb_bpp == 32 && mb->fb_addr < 0xFFFFFFFFull) {
         fb = (uint32_t *)(uint32_t)mb->fb_addr; FW = (int)mb->fb_width; FH = (int)mb->fb_height; FPITCH = (int)(mb->fb_pitch / 4);
         desktop();
