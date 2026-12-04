@@ -3,7 +3,7 @@
 set -u
 ISO=${1:-tenketsu-kernel.iso}
 mkdir -p shots /tmp/v
-dd if=/dev/zero of=/tmp/disk.img bs=1M count=8 2>/dev/null
+dd if=/dev/zero of=/tmp/disk.img bs=1M count=64 2>/dev/null
 qemu-system-x86_64 -cdrom "$ISO" -drive file=/tmp/disk.img,format=raw,if=ide,index=0 -boot d -m 256 -vga std -display none -nic user,model=rtl8139 -serial file:/tmp/serial.log -d guest_errors -D /tmp/qemu.log -rtc base=localtime \
   -qmp unix:/tmp/q.sock,server,nowait -qmp unix:/tmp/r.sock,server,nowait &
 QPID=$!
@@ -105,6 +105,7 @@ combo meta_l d; sleep 0.4; combo alt tab; sleep 0.6; shot 53-after-alttab
 launch javascript; sleep 0.6; typ "let a = [1, 2, 3, 4, 5]"; typ "a.map(x => x * x).filter(x => x > 4)"; typ "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }"; typ "fib(20)"; typ "console.log(6 * 7, [1, 2].length)"; sleep 0.5; shot 65-javascript
 launch terminal; typ clear; typ linux; typ "./hello"; typ "./primes"; typ "./countdown"; sleep 2; shot 64-linux-binaries
 launch terminal; typ clear; typ "./poke"; typ mem; sleep 1; shot 70-memory-protection
+typ clear; typ "mkdir /home/projects"; typ "cd projects"; typ "bigfile big.bin 2048"; typ "write plan.txt build the best OS"; typ "cd /"; typ tree; typ df; sleep 1; shot 72-folders
 typ clear; typ "./countdown &"; typ "./countdown &"; typ "bench.exe &"; typ tasks; sleep 4; shot 71-multitasking
 launch terminal; typ clear; typ "msgbox.exe"; sleep 1; shot 69-msgbox-first
 typ clear; typ exe; typ "hello.exe one two"; sleep 1; shot 66-windows-exe

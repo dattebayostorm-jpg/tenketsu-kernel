@@ -1,0 +1,433 @@
+/*
+ * TKFS2 - Tenketsu's on-disk file system, written from scratch.
+ * Real folders, files of any size (up to 4 GB), and everything saved on the disk itself.
+ *
+ *  block 0           superblock
+ *  bitmap blocks     1 bit per 4 KB block (used / free)
+ *  inode table       128-byte inodes: type, size, times, parent, 12 direct + 1 indirect + 1 double-indirect block
+ *  data blocks       file contents and folders (a folder is a list of 64-byte entries: inode, type, name)
+ *
+ * Inode 1 is the root folder "/". New disks get /home, /system and /programs. The simple 32-file table the apps
+ * use (FS[] in desktop.c) is kept in sync with /home, so every existing app keeps working.
+ */
+#define BS 4096
+#define TK2_MAGIC 0x32534B54u                       /* "TKS2" */
+typedef struct { uint32_t magic, version, nblocks, ninodes, bmap_start, bmap_blocks, itab_start, itab_blocks, data_start, root, free_blocks, free_inodes; char label[32]; } Super;
+typedef struct { uint16_t type, links; uint32_t size, mtime, ctime, direct[12], ind, dind, parent; uint32_t pad[13]; } Inode;   /* 128 bytes */
+typedef struct { uint32_t ino; uint8_t type, nlen; char name[58]; } Dirent;                                          /* 64 bytes */
+enum { IT_FREE = 0, IT_FILE = 1, IT_DIR = 2 };
+static Super sb; static int vfs_ok;
+static uint32_t cwd_ino = 1; static char cwd_path[256] = "/";
+static uint32_t vfs_reads, vfs_writes;
+
+/* ---------------------------------------------------------------- block cache (write-through) */
+#define BC_N 128
+static uint8_t *bc_data; static uint32_t bc_blk[BC_N]; static uint8_t bc_valid[BC_N];
+static int blk_read(uint32_t b, uint8_t *out) {
+    int k = (int)(b % BC_N);
+    if (bc_valid[k] && bc_blk[k] == b) { kmemcpy(out, bc_data + k * BS, BS); return 1; }
+    for (int s = 0; s < 8; s++) if (!ata_rw(b * 8 + (uint32_t)s, out + s * 512, 0)) return 0;
+    vfs_reads++;
+    kmemcpy(bc_data + k * BS, out, BS); bc_blk[k] = b; bc_valid[k] = 1;
+    return 1;
+}
+static int blk_write(uint32_t b, const uint8_t *in) {
+    int k = (int)(b % BC_N);
+    kmemcpy(bc_data + k * BS, in, BS); bc_blk[k] = b; bc_valid[k] = 1;
+    for (int s = 0; s < 8; s++) if (!ata_rw(b * 8 + (uint32_t)s, (uint8_t *)in + s * 512, 1)) return 0;
+    vfs_writes++;
+    return 1;
+}
+static uint8_t vb[BS], vb2[BS];                     /* scratch blocks (the file system runs on the desktop task) */
+static void sb_save(void) { for (int i = 0; i < BS; i++) vb[i] = 0; kmemcpy(vb, &sb, sizeof(sb)); blk_write(0, vb); }
+
+/* ---------------------------------------------------------------- block + inode allocation */
+static uint32_t balloc(void) {
+    for (uint32_t m = 0; m < sb.bmap_blocks; m++) {
+        blk_read(sb.bmap_start + m, vb2);
+        for (uint32_t i = 0; i < BS * 8; i++) {
+            uint32_t b = m * BS * 8 + i; if (b >= sb.nblocks) return 0;
+            if (!(vb2[i / 8] & (1 << (i % 8)))) {
+                vb2[i / 8] |= (uint8_t)(1 << (i % 8)); blk_write(sb.bmap_start + m, vb2);
+                sb.free_blocks--;
+                uint8_t z[BS]; for (int k = 0; k < BS; k++) z[k] = 0;
+                blk_write(b, z);
+                return b;
+            }
+        }
+    }
+    return 0;
+}
+static void bfree(uint32_t b) {
+    if (b < sb.data_start || b >= sb.nblocks) return;
+    uint32_t m = b / (BS * 8), i = b % (BS * 8);
+    blk_read(sb.bmap_start + m, vb2);
+    if (vb2[i / 8] & (1 << (i % 8))) { vb2[i / 8] &= (uint8_t)~(1 << (i % 8)); blk_write(sb.bmap_start + m, vb2); sb.free_blocks++; }
+}
+static void iget(uint32_t ino, Inode *n) {
+    uint32_t per = BS / sizeof(Inode); blk_read(sb.itab_start + ino / per, vb2);
+    kmemcpy(n, vb2 + (ino % per) * sizeof(Inode), sizeof(Inode));
+}
+static void iput(uint32_t ino, const Inode *n) {
+    uint32_t per = BS / sizeof(Inode); blk_read(sb.itab_start + ino / per, vb2);
+    kmemcpy(vb2 + (ino % per) * sizeof(Inode), n, sizeof(Inode)); blk_write(sb.itab_start + ino / per, vb2);
+}
+static uint32_t ialloc(int type, uint32_t parent) {
+    Inode n;
+    for (uint32_t i = 2; i < sb.ninodes; i++) {
+        iget(i, &n);
+        if (n.type == IT_FREE) {
+            for (uint32_t k = 0; k < sizeof(n); k++) ((uint8_t *)&n)[k] = 0;
+            n.type = (uint16_t)type; n.links = 1; n.parent = parent; n.ctime = n.mtime = (uint32_t)unix_time();
+            iput(i, &n); sb.free_inodes--; return i;
+        }
+    }
+    return 0;
+}
+
+/* ---------------------------------------------------------------- file block mapping (direct, indirect, double) */
+static uint32_t bmap(Inode *n, uint32_t fb, int alloc) {
+    uint32_t P = BS / 4;
+    if (fb < 12) { if (!n->direct[fb] && alloc) n->direct[fb] = balloc(); return n->direct[fb]; }
+    fb -= 12;
+    if (fb < P) {
+        if (!n->ind) { if (!alloc) return 0; n->ind = balloc(); if (!n->ind) return 0; }
+        uint32_t t[BS / 4]; blk_read(n->ind, (uint8_t *)t);
+        if (!t[fb] && alloc) { t[fb] = balloc(); blk_write(n->ind, (uint8_t *)t); }
+        return t[fb];
+    }
+    fb -= P;
+    if (fb < P * P) {
+        if (!n->dind) { if (!alloc) return 0; n->dind = balloc(); if (!n->dind) return 0; }
+        uint32_t t[BS / 4]; blk_read(n->dind, (uint8_t *)t);
+        uint32_t i1 = fb / P, i2 = fb % P;
+        if (!t[i1]) { if (!alloc) return 0; t[i1] = balloc(); if (!t[i1]) return 0; blk_write(n->dind, (uint8_t *)t); }
+        uint32_t l2 = t[i1]; blk_read(l2, (uint8_t *)t);
+        if (!t[i2] && alloc) { t[i2] = balloc(); blk_write(l2, (uint8_t *)t); }
+        return t[i2];
+    }
+    return 0;
+}
+static int vfs_read(uint32_t ino, uint32_t off, void *buf, uint32_t n) {
+    Inode in; iget(ino, &in);
+    if (off >= in.size) return 0;
+    if (off + n > in.size) n = in.size - off;
+    uint32_t done = 0; uint8_t *o = buf;
+    while (done < n) {
+        uint32_t fb = (off + done) / BS, bo = (off + done) % BS, k = BS - bo; if (k > n - done) k = n - done;
+        uint32_t b = bmap(&in, fb, 0);
+        if (b) { blk_read(b, vb); kmemcpy(o + done, vb + bo, k); } else for (uint32_t i = 0; i < k; i++) o[done + i] = 0;
+        done += k;
+    }
+    return (int)done;
+}
+static int vfs_write(uint32_t ino, uint32_t off, const void *buf, uint32_t n) {
+    Inode in; iget(ino, &in);
+    uint32_t done = 0; const uint8_t *s = buf;
+    while (done < n) {
+        uint32_t fb = (off + done) / BS, bo = (off + done) % BS, k = BS - bo; if (k > n - done) k = n - done;
+        uint32_t b = bmap(&in, fb, 1);
+        if (!b) break;                                  /* disk full */
+        if (k < BS) blk_read(b, vb);
+        kmemcpy(vb + bo, s + done, k); blk_write(b, vb);
+        done += k;
+    }
+    if (off + done > in.size) in.size = off + done;
+    in.mtime = (uint32_t)unix_time(); iput(ino, &in); sb_save();
+    return (int)done;
+}
+static void vfs_truncate(uint32_t ino) {               /* free every block of the file */
+    Inode in; iget(ino, &in);
+    for (int i = 0; i < 12; i++) { bfree(in.direct[i]); in.direct[i] = 0; }
+    uint32_t t[BS / 4], t2[BS / 4];
+    if (in.ind) { blk_read(in.ind, (uint8_t *)t); for (int i = 0; i < BS / 4; i++) bfree(t[i]); bfree(in.ind); in.ind = 0; }
+    if (in.dind) {
+        blk_read(in.dind, (uint8_t *)t);
+        for (int i = 0; i < BS / 4; i++) if (t[i]) { blk_read(t[i], (uint8_t *)t2); for (int k = 0; k < BS / 4; k++) bfree(t2[k]); bfree(t[i]); }
+        bfree(in.dind); in.dind = 0;
+    }
+    in.size = 0; in.mtime = (uint32_t)unix_time(); iput(ino, &in); sb_save();
+}
+
+/* ---------------------------------------------------------------- folders */
+static uint32_t dir_find(uint32_t dir, const char *name) {
+    Inode d; iget(dir, &d); Dirent e;
+    if (kstreq(name, ".")) return dir;
+    if (kstreq(name, "..")) return d.parent ? d.parent : 1;
+    for (uint32_t off = 0; off < d.size; off += sizeof(Dirent)) { vfs_read(dir, off, &e, sizeof(e)); if (e.ino && kstreq(e.name, name)) return e.ino; }
+    return 0;
+}
+static int dir_add(uint32_t dir, const char *name, uint32_t ino, int type) {
+    Inode d; iget(dir, &d); Dirent e; uint32_t off;
+    for (off = 0; off < d.size; off += sizeof(Dirent)) { vfs_read(dir, off, &e, sizeof(e)); if (!e.ino) break; }
+    for (uint32_t i = 0; i < sizeof(e); i++) ((uint8_t *)&e)[i] = 0;
+    e.ino = ino; e.type = (uint8_t)type; scpy(e.name, name, 58); e.nlen = (uint8_t)kstrlen(e.name);
+    return vfs_write(dir, off, &e, sizeof(e)) == (int)sizeof(e);
+}
+static void dir_remove(uint32_t dir, uint32_t ino) {
+    Inode d; iget(dir, &d); Dirent e;
+    for (uint32_t off = 0; off < d.size; off += sizeof(Dirent)) { vfs_read(dir, off, &e, sizeof(e)); if (e.ino == ino) { e.ino = 0; vfs_write(dir, off, &e, sizeof(e)); return; } }
+}
+/* path -> inode (absolute "/a/b" or relative to the current folder); 0 if missing */
+static uint32_t vfs_lookup(const char *path) {
+    if (!vfs_ok || !path || !*path) return 0;
+    uint32_t cur = path[0] == '/' ? 1 : cwd_ino; char part[58];
+    while (*path) {
+        while (*path == '/') path++;
+        if (!*path) break;
+        int k = 0; while (*path && *path != '/' && k < 57) part[k++] = *path++;
+        part[k] = 0; while (*path && *path != '/') path++;
+        Inode n; iget(cur, &n); if (n.type != IT_DIR) return 0;
+        cur = dir_find(cur, part); if (!cur) return 0;
+    }
+    return cur;
+}
+static uint32_t vfs_parent(const char *path, char *last) {   /* folder that would hold `path`, and its last name */
+    int L = (int)kstrlen(path); while (L > 1 && path[L - 1] == '/') L--;
+    int s = L; while (s > 0 && path[s - 1] != '/') s--;
+    int k = 0; for (int i = s; i < L && k < 57; i++) last[k++] = path[i];
+    last[k] = 0;
+    if (s == 0) return cwd_ino;
+    char p[256]; int pl = s - 1; if (pl <= 0) return 1;
+    if (pl > 255) pl = 255;
+    for (int i = 0; i < pl; i++) p[i] = path[i];
+    p[pl] = 0;
+    return vfs_lookup(p);
+}
+static uint32_t vfs_create(const char *path, int type) {      /* returns the existing or new inode */
+    char name[58]; uint32_t dir = vfs_parent(path, name);
+    if (!dir || !name[0]) return 0;
+    uint32_t e = dir_find(dir, name); if (e) return e;
+    uint32_t ino = ialloc(type, dir); if (!ino) return 0;
+    if (!dir_add(dir, name, ino, type)) return 0;
+    sb_save(); return ino;
+}
+static int vfs_unlink(const char *path) {
+    char name[58]; uint32_t dir = vfs_parent(path, name), ino = dir ? dir_find(dir, name) : 0;
+    if (!ino || ino == 1) return 0;
+    Inode n; iget(ino, &n);
+    if (n.type == IT_DIR) { Dirent e; for (uint32_t off = 0; off < n.size; off += sizeof(Dirent)) { vfs_read(ino, off, &e, sizeof(e)); if (e.ino) return -1; } }
+    vfs_truncate(ino); iget(ino, &n); n.type = IT_FREE; iput(ino, &n); sb.free_inodes++;
+    dir_remove(dir, ino); sb_save(); return 1;
+}
+static int vfs_rename(const char *from, const char *to) {
+    char a[58], b[58]; uint32_t d1 = vfs_parent(from, a), ino = d1 ? dir_find(d1, a) : 0;
+    if (!ino || ino == 1) return 0;
+    uint32_t tgt = vfs_lookup(to); Inode tn;
+    if (tgt) { iget(tgt, &tn); if (tn.type == IT_DIR) { dir_remove(d1, ino); Inode n; iget(ino, &n); n.parent = tgt; iput(ino, &n); return dir_add(tgt, a, ino, n.type); } return 0; }
+    uint32_t d2 = vfs_parent(to, b); if (!d2 || !b[0]) return 0;
+    Inode n; iget(ino, &n); dir_remove(d1, ino); n.parent = d2; iput(ino, &n);
+    return dir_add(d2, b, ino, n.type);
+}
+static uint32_t vfs_size(uint32_t ino) { Inode n; iget(ino, &n); return n.size; }
+static int vfs_isdir(uint32_t ino) { Inode n; iget(ino, &n); return n.type == IT_DIR; }
+
+/* ---------------------------------------------------------------- format + mount */
+static int vfs_format(uint32_t sectors) {
+    for (uint32_t i = 0; i < sizeof(sb); i++) ((uint8_t *)&sb)[i] = 0;
+    sb.magic = TK2_MAGIC; sb.version = 1; sb.nblocks = sectors / 8;
+    sb.ninodes = sb.nblocks / 4; if (sb.ninodes < 64) sb.ninodes = 64;
+    sb.bmap_start = 1; sb.bmap_blocks = (sb.nblocks + BS * 8 - 1) / (BS * 8);
+    sb.itab_start = sb.bmap_start + sb.bmap_blocks; sb.itab_blocks = (sb.ninodes * sizeof(Inode) + BS - 1) / BS;
+    sb.data_start = sb.itab_start + sb.itab_blocks; sb.root = 1; scpy(sb.label, "Tenketsu", 32);
+    if (sb.data_start + 16 > sb.nblocks) return 0;
+    for (int i = 0; i < BS; i++) vb[i] = 0;
+    for (uint32_t b = 1; b < sb.data_start; b++) blk_write(b, vb);          /* empty bitmap + inode table */
+    for (uint32_t b = 0; b < sb.data_start; b++) {                          /* metadata blocks are in use */
+        uint32_t m = b / (BS * 8), i = b % (BS * 8); blk_read(sb.bmap_start + m, vb2); vb2[i / 8] |= (uint8_t)(1 << (i % 8)); blk_write(sb.bmap_start + m, vb2);
+    }
+    sb.free_blocks = sb.nblocks - sb.data_start; sb.free_inodes = sb.ninodes - 2;
+    Inode r; for (uint32_t k = 0; k < sizeof(r); k++) ((uint8_t *)&r)[k] = 0;
+    r.type = IT_DIR; r.links = 1; r.parent = 1; r.ctime = r.mtime = (uint32_t)unix_time(); iput(1, &r);
+    sb_save(); vfs_ok = 1; cwd_ino = 1;
+    vfs_create("/home", IT_DIR); vfs_create("/system", IT_DIR); vfs_create("/programs", IT_DIR);
+    return 1;
+}
+static int vfs_mount(void) {
+    if (!bc_data) bc_data = kmalloc(BC_N * BS);
+    if (!blk_read(0, vb)) return 0;
+    Super s; kmemcpy(&s, vb, sizeof(s));
+    if (s.magic != TK2_MAGIC) return 0;
+    sb = s; vfs_ok = 1; return 1;
+}
+static void vfs_home(void) { uint32_t h = vfs_lookup("/home"); if (h) { cwd_ino = h; scpy(cwd_path, "/home", 256); } }
+
+/* ---------------------------------------------------------------- keep the apps' simple file table in step with /home */
+static char synced[NFILE][28]; static uint32_t synced_sum[NFILE]; static int nsynced;
+static uint32_t file_sum(const File *F) {
+    uint32_t h = 2166136261u;
+    for (int k = 0; k < F->len; k++) h = (h ^ (uint8_t)F->data[k]) * 16777619u;
+    return (h ^ (uint32_t)F->len) * 16777619u;
+}
+static int synced_find(const char *n) { for (int k = 0; k < nsynced; k++) if (kstreq(synced[k], n)) return k; return -1; }
+static void vfs_sync_from_table(void) {              /* FS[] -> /home: only files that changed are written */
+    if (!vfs_ok) return;
+    char p[64]; char names[NFILE][28]; uint32_t sums[NFILE]; int n = 0;
+    for (int i = 0; i < NFILE; i++) if (FS[i].used) {
+        uint32_t h = file_sum(&FS[i]); int k = synced_find(FS[i].name);
+        if (k < 0 || synced_sum[k] != h) {
+            scpy(p, "/home/", 64); scat(p, FS[i].name);
+            uint32_t ino = vfs_create(p, IT_FILE);
+            if (ino) { vfs_truncate(ino); vfs_write(ino, 0, FS[i].data, (uint32_t)FS[i].len); }
+        }
+        scpy(names[n], FS[i].name, 28); sums[n++] = h;
+    }
+    for (int k = 0; k < nsynced; k++) if (fs_find(synced[k]) < 0) { scpy(p, "/home/", 64); scat(p, synced[k]); vfs_unlink(p); }
+    nsynced = n; for (int k = 0; k < n; k++) { scpy(synced[k], names[k], 28); synced_sum[k] = sums[k]; }
+}
+static void vfs_sync_to_table(void) {                /* /home -> FS[] (at boot and after terminal file commands) */
+    uint32_t h = vfs_lookup("/home"); if (!h) return;
+    for (int i = 0; i < NFILE; i++) FS[i].used = 0;
+    nsynced = 0;
+    Inode d; iget(h, &d); Dirent e;
+    for (uint32_t off = 0; off < d.size; off += sizeof(Dirent)) {
+        vfs_read(h, off, &e, sizeof(e));
+        if (!e.ino || e.type != IT_FILE || kstrlen(e.name) > 27) continue;
+        uint32_t sz = vfs_size(e.ino); if (sz >= FMAX) continue;               /* big files stay disk-only */
+        int i = fs_create(e.name); if (i < 0) break;
+        vfs_read(e.ino, 0, FS[i].data, sz); FS[i].data[sz] = 0; FS[i].len = (int)sz;
+        synced_sum[nsynced] = file_sum(&FS[i]); scpy(synced[nsynced++], e.name, 28);
+    }
+    fs_sum_saved = fs_checksum();
+}
+
+/* ---------------------------------------------------------------- storage service: mount at boot, auto-save */
+static void stor_init(void) {
+    stor_ok = ata_identify();
+    if (!stor_ok) { scpy(stor_status, "no disk - files stay in memory", 64); dbg("disk: none\n"); return; }
+    char b[16]; num_str(stor_sectors / 2048, b);
+    if (vfs_mount()) {
+        vfs_sync_to_table(); vfs_home();
+        scpy(stor_status, "TKFS2 on disk (", 64); scat(stor_status, b); scat(stor_status, " MB)");
+        dbg("disk: loaded files\n");
+    } else {
+        int old = tkfs1_load();                       /* an older Tenketsu disk: keep its files */
+        if (!vfs_format(stor_sectors)) { stor_ok = 0; scpy(stor_status, "disk too small", 64); return; }
+        vfs_home(); vfs_sync_from_table();
+        scpy(stor_status, "new disk (", 64); scat(stor_status, b); scat(stor_status, " MB) - formatted as TKFS2");
+        dbg(old ? "disk: upgraded to TKFS2\n" : "disk: formatted\n");
+    }
+    dbgn("disk: free blocks ", sb.free_blocks);
+}
+static int stor_save(void) {
+    if (!stor_ok || !vfs_ok) return 0;
+    vfs_sync_from_table(); fs_sum_saved = fs_checksum(); stor_saves++;
+    return 1;
+}
+static void stor_tick(void) {                         /* auto-save 3 s after a change */
+    if (!stor_ok || ticks - fs_check_t < 300) return;
+    fs_check_t = ticks;
+    if (fs_checksum() != fs_sum_saved) stor_save();
+}
+
+/* ---------------------------------------------------------------- terminal: folders and files */
+static void vfs_abs(const char *p, char *out) {      /* make a readable absolute path for messages */
+    if (p[0] == '/') { scpy(out, p, 256); return; }
+    scpy(out, cwd_path, 256); if (!(cwd_path[0] == '/' && !cwd_path[1])) scat(out, "/"); scat(out, p);
+}
+static void put_size(uint32_t n) { if (n >= 1048576) { putu(n / 1048576); puts(" MB"); } else if (n >= 1024) { putu(n / 1024); puts(" KB"); } else { putu(n); puts(" B"); } }
+static void vfs_tree(uint32_t dir, int depth) {
+    Inode d; iget(dir, &d); Dirent e;
+    for (uint32_t off = 0; off < d.size; off += sizeof(Dirent)) {
+        vfs_read(dir, off, &e, sizeof(e)); if (!e.ino) continue;
+        puts("  "); for (int i = 0; i < depth; i++) puts("|   ");
+        puts(e.type == IT_DIR ? "+ " : "- "); puts(e.name);
+        if (e.type == IT_DIR) { puts("/"); putc(10); if (depth < 6) vfs_tree(e.ino, depth + 1); }
+        else { puts("  ("); put_size(vfs_size(e.ino)); puts(")"); putc(10); }
+    }
+}
+static int vfs_cmd(char *line) {
+    if (!vfs_ok) return 0;
+    if (kstreq(line, "pwd")) { puts("  "); puts(cwd_path); putc(10); return 1; }
+    if (kstreq(line, "cd") || kstarts(line, "cd ")) {
+        const char *p = line[2] ? line + 3 : "/home";
+        uint32_t ino = vfs_lookup(p);
+        if (!ino || !vfs_isdir(ino)) { puts("  no such folder"); putc(10); return 1; }
+        cwd_ino = ino;
+        char a[256]; vfs_abs(p, a);
+        char out[256]; int k = 0; out[k++] = '/';               /* tidy the path: handle . and .. */
+        for (const char *s = a; *s;) {
+            while (*s == '/') s++;
+            if (!*s) break;
+            char part[58]; int n = 0; while (*s && *s != '/' && n < 57) part[n++] = *s++;
+            part[n] = 0;
+            if (kstreq(part, ".")) continue;
+            if (kstreq(part, "..")) { if (k > 1) { k--; while (k > 1 && out[k - 1] != '/') k--; if (k > 1) k--; } continue; }
+            if (k > 1) out[k++] = '/';
+            for (int i = 0; i < n && k < 250; i++) out[k++] = part[i];
+        }
+        out[k] = 0; scpy(cwd_path, out, 256);
+        return 1;
+    }
+    if (kstarts(line, "mkdir ")) { stor_save(); puts(vfs_create(line + 6, IT_DIR) ? "" : "  could not create the folder\n"); return 1; }
+    if (kstarts(line, "rmdir ")) { int r = vfs_unlink(line + 6); puts(r > 0 ? "" : r < 0 ? "  folder is not empty\n" : "  no such folder\n"); return 1; }
+    if (kstreq(line, "ls") || kstarts(line, "ls ") || kstreq(line, "dir")) {
+        stor_save();
+        uint32_t d = (line[0] == 'l' && line[2]) ? vfs_lookup(line + 3) : cwd_ino;
+        if (!d || !vfs_isdir(d)) { puts("  no such folder"); putc(10); return 1; }
+        Inode in; iget(d, &in); Dirent e; int n = 0;
+        for (uint32_t off = 0; off < in.size; off += sizeof(Dirent)) {
+            vfs_read(d, off, &e, sizeof(e)); if (!e.ino || e.name[0] == '.') continue;
+            puts("  "); puts(e.name);
+            if (e.type == IT_DIR) puts("/"); else { puts("   "); put_size(vfs_size(e.ino)); }
+            putc(10); n++;
+        }
+        if (!n) { puts("  (empty)"); putc(10); }
+        return 1;
+    }
+    if (kstreq(line, "tree")) { stor_save(); puts("  "); puts(cwd_path); putc(10); vfs_tree(cwd_ino, 0); return 1; }
+    if (kstreq(line, "df")) {
+        uint32_t used = sb.nblocks - sb.free_blocks;
+        puts("  TKFS2 disk: "); put_size(sb.nblocks * BS); puts(" total, "); put_size(used * BS); puts(" used, "); put_size(sb.free_blocks * BS);
+        puts(" free"); putc(10); puts("  inodes free: "); putu(sb.free_inodes); puts(" of "); putu(sb.ninodes);
+        puts("   block reads/writes: "); putu(vfs_reads); putc('/'); putu(vfs_writes); putc(10);
+        return 1;
+    }
+    if (kstarts(line, "cat ") && (line[4] == '/' || cwd_ino != vfs_lookup("/home") || fs_find(line + 4) < 0)) {
+        uint32_t ino = vfs_lookup(line + 4);
+        if (!ino || vfs_isdir(ino)) { puts("  no such file"); putc(10); return 1; }
+        uint32_t sz = vfs_size(ino), off = 0; char b[513];
+        while (off < sz && off < 64 * 1024) { int n = vfs_read(ino, off, b, 512); if (n <= 0) break; b[n] = 0; puts(b); off += (uint32_t)n; }
+        if (sz > 64 * 1024) { puts("\n  ... (showing the first 64 KB of "); put_size(sz); puts(")"); }
+        putc(10); return 1;
+    }
+    if (kstarts(line, "cp ") || kstarts(line, "mv ")) {
+        char a[128], b[128]; const char *p = line + 3; int k = 0;
+        while (*p && *p != ' ' && k < 127) a[k++] = *p++;
+        a[k] = 0; while (*p == ' ') p++;
+        k = 0; while (*p && *p != ' ' && k < 127) b[k++] = *p++;
+        b[k] = 0;
+        if (!a[0] || !b[0]) return 0;
+        stor_save();
+        if (line[0] == 'm') { puts(vfs_rename(a, b) ? "" : "  could not move it\n"); vfs_sync_to_table(); return 1; }
+        uint32_t src = vfs_lookup(a); if (!src || vfs_isdir(src)) { puts("  no such file"); putc(10); return 1; }
+        uint32_t dst = vfs_lookup(b);
+        char tgt[192];
+        if (dst && vfs_isdir(dst)) { char nm[58]; vfs_parent(a, nm); scpy(tgt, b, 192); scat(tgt, "/"); scat(tgt, nm); } else scpy(tgt, b, 192);
+        dst = vfs_create(tgt, IT_FILE); if (!dst) { puts("  could not copy"); putc(10); return 1; }
+        vfs_truncate(dst);
+        uint32_t sz = vfs_size(src); static uint8_t cb[BS];
+        for (uint32_t off = 0; off < sz; off += BS) { int n = vfs_read(src, off, cb, BS); vfs_write(dst, off, cb, (uint32_t)n); }
+        vfs_sync_to_table(); return 1;
+    }
+    if (kstarts(line, "rm ") && (line[3] == '/' || cwd_ino != vfs_lookup("/home") || fs_find(line + 3) < 0)) {
+        stor_save(); int r = vfs_unlink(line + 3);
+        puts(r > 0 ? "" : r < 0 ? "  that folder is not empty\n" : "  no such file\n"); vfs_sync_to_table(); return 1;
+    }
+    if (kstarts(line, "bigfile ")) {                   /* bigfile <name> <KB>: write a large test file, then check it */
+        char nm[64]; const char *p = line + 8; int k = 0; while (*p && *p != ' ' && k < 63) nm[k++] = *p++;
+        nm[k] = 0; while (*p == ' ') p++;
+        uint32_t kb = 0; while (*p >= '0' && *p <= '9') kb = kb * 10 + (uint32_t)(*p++ - '0');
+        if (!kb) kb = 256;
+        uint32_t ino = vfs_create(nm, IT_FILE); if (!ino) { puts("  could not create it"); putc(10); return 1; }
+        vfs_truncate(ino);
+        static uint8_t wb[BS];
+        for (uint32_t blk = 0; blk < kb / 4; blk++) { for (int i = 0; i < BS; i++) wb[i] = (uint8_t)((blk * 7 + (uint32_t)i) & 0xFF); vfs_write(ino, blk * BS, wb, BS); }
+        uint32_t bad = 0;
+        for (uint32_t blk = 0; blk < kb / 4; blk++) { vfs_read(ino, blk * BS, wb, BS); for (int i = 0; i < BS; i++) if (wb[i] != (uint8_t)((blk * 7 + (uint32_t)i) & 0xFF)) bad++; }
+        puts("  wrote and read back "); put_size(vfs_size(ino)); puts(bad ? " - MISMATCH" : " - every byte correct"); putc(10);
+        dbgn("vfs: bigfile KB ", kb); dbgn("vfs: bigfile bad bytes ", bad);
+        return 1;
+    }
+    return 0;
+}
