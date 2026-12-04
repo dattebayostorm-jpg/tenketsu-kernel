@@ -25,13 +25,13 @@ for _ in range(900):
 time.sleep(4)
 QC = {" ": "spc", "\n": "ret", "-": "minus", "/": "slash", ".": "dot"}
 def key(k, down):
-    cmd("input-send-event", device="ukbd", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}}])
+    cmd("input-send-event", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}}])
 def tap(k): key(k, True); time.sleep(0.05); key(k, False); time.sleep(0.08)
 def typ(t):
     for ch in t: tap(QC.get(ch, ch))
 def shot(n): cmd("screendump", filename="/tmp/" + n + ".ppm"); time.sleep(0.6); subprocess.run(["convert", "/tmp/" + n + ".ppm", "shots/" + n + ".png"])
 def move(dx, dy):
-    cmd("input-send-event", device="umouse", events=[{"type": "rel", "data": {"axis": "x", "value": dx}}, {"type": "rel", "data": {"axis": "y", "value": dy}}]); time.sleep(0.05)
+    cmd("input-send-event", events=[{"type": "rel", "data": {"axis": "x", "value": dx}}, {"type": "rel", "data": {"axis": "y", "value": dy}}]); time.sleep(0.05)
 shot("80-usb-boot")
 tap("ret"); time.sleep(1.5)                       # unlock with the USB keyboard
 for _ in range(12): move(-40, -30)                # USB mouse: to the top-left corner

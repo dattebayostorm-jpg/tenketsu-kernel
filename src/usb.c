@@ -13,6 +13,7 @@ static int x_ok, x_ports, x_slots, x_csz;
 static uint64_t *dcbaa; static Ring cmdr; static Trb *evr; static int ev_deq, ev_cycle;
 static uint32_t x_cc, x_slot_done; static int x_cmd_done;
 static int usb_ndev; static char usb_log[8][64];
+static uint32_t usb_kbd_reports, usb_mouse_reports;
 static uint32_t x_r(volatile uint32_t *b, int off) { return b[off / 4]; }
 static void x_w(volatile uint32_t *b, int off, uint32_t v) { b[off / 4] = v; }
 static void x_w64(volatile uint32_t *b, int off, uint64_t v) { b[off / 4] = (uint32_t)v; b[off / 4 + 1] = (uint32_t)(v >> 32); }
@@ -81,8 +82,8 @@ static void xhci_event(Trb *e) {
         UDev *d = &udev[i]; if (!d->used || d->slot != (int)slot) continue;
         if ((d->kind == 1 || d->kind == 2) && dci == d->in_dci) {
             if (cc == 1 || cc == 13) {
-                if (d->kind == 1) hid_kbd(d, d->ibuf);
-                else { int8_t *m = (int8_t *)d->ibuf; mouse_feed(m[1], m[2], d->ibuf[0] & 7, d->in_mps > 3 ? -m[3] : 0); }
+                if (d->kind == 1) { if (!usb_kbd_reports++) dbg("usb: first keyboard report\n"); hid_kbd(d, d->ibuf); }
+                else { if (!usb_mouse_reports++) dbg("usb: first mouse report\n"); int8_t *m = (int8_t *)d->ibuf; mouse_feed(m[1], m[2], d->ibuf[0] & 7, d->in_mps > 3 ? -m[3] : 0); }
             }
             ring_put(&d->in, (uint64_t)(uintptr_t)d->ibuf, (uint32_t)d->in_mps, (1u << 10) | (1u << 5) | (1u << 2));   /* ask for the next report */
             doorbell(d->slot, d->in_dci);
@@ -297,6 +298,8 @@ static int usb_cmd(char *line) {
     if (!x_ok) { puts("  no USB controller found"); putc(10); return 1; }
     puts("  USB 3 controller (xHCI): "); putu((uint32_t)x_ports); puts(" ports, "); putu((uint32_t)usb_ndev); puts(" device(s)"); putc(10);
     for (int i = 0; i < usb_ndev && i < 8; i++) { puts("    "); puts(usb_log[i]); putc(10); }
+    puts("  keyboard reports: "); putu(usb_kbd_reports); puts("   mouse reports: "); putu(usb_mouse_reports); putc(10);
+    dbgn("usb: keyboard reports ", usb_kbd_reports); dbgn("usb: mouse reports ", usb_mouse_reports);
     if (usb_msd) { puts("  USB storage: "); putu(usb_msd_blocks / 2048); puts(" MB - try: ls /usb"); putc(10); }
     return 1;
 }
