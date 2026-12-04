@@ -181,8 +181,9 @@ static int win_exec(const uint8_t *img, uint32_t size, const char *name, const c
     uint32_t sp = (top - 64) & ~15u; sp -= 4; *(uint32_t *)UP(sp) = 0;   /* wu_start never returns */
     dbg("win32: running "); dbg(name); dbg(subsys == 2 ? " (windows app)\n" : " (console)\n");
     vm_lazy(c->heap_lo, c->heap_hi); vm_lazy(top - 0x800000, top);   /* heap + stack: pages on first touch */
+    uint32_t start = hdr->start;                              /* read it while the program's memory is still mapped */
     vm_kernel();                                              /* back to the desktop's view; the program runs as a task */
-    int pid = task_start(ti, hdr->start, sp, 0x3B, name, 2);
+    int pid = task_start(ti, start, sp, 0x3B, name, 2);
     if (pid < 0) { vm_free(vsp); scpy(win_err, "out of memory", 96); return -1; }
     return pid;
 }
