@@ -43,6 +43,22 @@ static int ata_rw(uint32_t lba, uint8_t *buf, int write) {
     else for (int i = 0; i < 256; i++) w[i] = inw(ATA_IO);
     return 1;
 }
+/* several sectors in one command (no cache flush per sector: that made every write very slow) */
+static int ata_rw_n(uint32_t lba, uint8_t *buf, int count, int write) {
+    if (!ata_wait(0)) return 0;
+    outb(ATA_IO + 6, (uint8_t)(0xE0 | ((lba >> 24) & 0x0F)));
+    outb(ATA_IO + 2, (uint8_t)count); outb(ATA_IO + 3, (uint8_t)lba); outb(ATA_IO + 4, (uint8_t)(lba >> 8)); outb(ATA_IO + 5, (uint8_t)(lba >> 16));
+    outb(ATA_IO + 7, write ? 0x30 : 0x20);
+    uint16_t *w = (uint16_t *)buf;
+    for (int sct = 0; sct < count; sct++) {
+        if (!ata_wait(1)) return 0;
+        if (write) for (int i = 0; i < 256; i++) outw(ATA_IO, w[sct * 256 + i]);
+        else for (int i = 0; i < 256; i++) w[sct * 256 + i] = inw(ATA_IO);
+    }
+    if (write) ata_wait(0);
+    return 1;
+}
+static void ata_flush(void) { if (!ata_wait(0)) return; outb(ATA_IO + 6, 0xE0); outb(ATA_IO + 7, 0xE7); ata_wait(0); }
 static uint32_t fs_checksum(void) {
     uint32_t h = 2166136261u;
     for (int i = 0; i < NFILE; i++) if (FS[i].used) {

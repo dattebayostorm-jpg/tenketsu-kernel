@@ -26,7 +26,7 @@ static uint8_t *bc_data; static uint32_t bc_blk[BC_N]; static uint8_t bc_valid[B
 static int blk_read(uint32_t b, uint8_t *out) {
     int k = (int)(b % BC_N);
     if (bc_valid[k] && bc_blk[k] == b) { kmemcpy(out, bc_data + k * BS, BS); return 1; }
-    for (int s = 0; s < 8; s++) if (!ata_rw(b * 8 + (uint32_t)s, out + s * 512, 0)) return 0;
+    if (!ata_rw_n(b * 8, out, 8, 0)) return 0;
     vfs_reads++;
     kmemcpy(bc_data + k * BS, out, BS); bc_blk[k] = b; bc_valid[k] = 1;
     return 1;
@@ -34,7 +34,7 @@ static int blk_read(uint32_t b, uint8_t *out) {
 static int blk_write(uint32_t b, const uint8_t *in) {
     int k = (int)(b % BC_N);
     kmemcpy(bc_data + k * BS, in, BS); bc_blk[k] = b; bc_valid[k] = 1;
-    for (int s = 0; s < 8; s++) if (!ata_rw(b * 8 + (uint32_t)s, (uint8_t *)in + s * 512, 1)) return 0;
+    if (!ata_rw_n(b * 8, (uint8_t *)in, 8, 1)) return 0;
     vfs_writes++;
     return 1;
 }
@@ -239,7 +239,7 @@ static int vfs_format(uint32_t sectors) {
     sb.free_blocks = sb.nblocks - sb.data_start; sb.free_inodes = sb.ninodes - 2;
     Inode r; for (uint32_t k = 0; k < sizeof(r); k++) ((uint8_t *)&r)[k] = 0;
     r.type = IT_DIR; r.links = 1; r.parent = 1; r.ctime = r.mtime = (uint32_t)unix_time(); iput(1, &r);
-    sb_save(); vfs_ok = 1; cwd_ino = 1;
+    sb_save(); vfs_ok = 1; cwd_ino = 1; ata_flush();
     vfs_create("/home", IT_DIR); vfs_create("/system", IT_DIR); vfs_create("/programs", IT_DIR);
     return 1;
 }
@@ -311,7 +311,7 @@ static void stor_init(void) {
 }
 static int stor_save(void) {
     if (!stor_ok || !vfs_ok) return 0;
-    vfs_sync_from_table(); fs_sum_saved = fs_checksum(); stor_saves++;
+    vfs_sync_from_table(); ata_flush(); fs_sum_saved = fs_checksum(); stor_saves++;
     return 1;
 }
 static void stor_tick(void) {                         /* auto-save 3 s after a change */
@@ -336,8 +336,13 @@ static void vfs_tree(uint32_t dir, int depth) {
         else { puts("  ("); put_size(vfs_size(e.ino)); puts(")"); putc(10); }
     }
 }
-static int vfs_cmd(char *line) {
+static int vfs_cmd2(char *line);
+static int vfs_cmd(char *line) {                    /* every file command ends with the data safely on the disk */
     if (!vfs_ok) return 0;
+    int r = vfs_cmd2(line); if (r) ata_flush();
+    return r;
+}
+static int vfs_cmd2(char *line) {
     if (kstreq(line, "pwd")) { puts("  "); puts(cwd_path); putc(10); return 1; }
     if (kstreq(line, "cd") || kstarts(line, "cd ")) {
         const char *p = line[2] ? line + 3 : "/home";
