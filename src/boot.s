@@ -15,6 +15,9 @@
 .long 1024                /* width */
 .long 768                 /* height */
 .long 32                  /* bits per pixel */
+.align 8
+.ascii "TKBOOT64"           /* Tenketsu Boot (UEFI) looks for this, then jumps to the address below */
+.quad _start64
 
 .section .bss
 .align 4096
@@ -95,6 +98,44 @@ _start:
     ljmp $0x08, $long_start
 
 .code64
+/* entry from Tenketsu Boot (UEFI): already in 64-bit mode; rdi = magic, rsi = boot info. Build our own page tables. */
+.global _start64
+_start64:
+    cli
+    mov $stack_top, %rsp
+    mov %edi, mb_magic(%rip)
+    mov %esi, mb_info(%rip)
+    lea pdpt(%rip), %rax
+    or $7, %rax
+    mov %rax, pml4(%rip)
+    mov %rax, pml4+256*8(%rip)
+    xor %rcx, %rcx
+4:  mov %rcx, %rax
+    shl $12, %rax
+    lea pds(%rip), %rdx
+    add %rdx, %rax
+    or $7, %rax
+    lea pdpt(%rip), %rdx
+    mov %rax, (%rdx,%rcx,8)
+    inc %rcx
+    cmp $4, %rcx
+    jne 4b
+    xor %rcx, %rcx
+5:  mov %rcx, %rax
+    shl $21, %rax
+    or $0x83, %rax
+    lea pds(%rip), %rdx
+    mov %rax, (%rdx,%rcx,8)
+    inc %rcx
+    cmp $2048, %rcx
+    jne 5b
+    lea pml4(%rip), %rax
+    mov %rax, %cr3
+    lgdt gdt64_ptr(%rip)
+    pushq $0x08
+    lea long_start(%rip), %rax
+    push %rax
+    lretq
 long_start:
     mov $0x10, %ax
     mov %ax, %ds

@@ -33,6 +33,13 @@ build/%.o: src/%.s
 build/tenketsu.kernel: build/boot.o build/isr.o build/kernel.o $(WALLS) $(LINUXBINS) $(WINBINS) src/linker.ld
 	ld -m elf_x86_64 -T src/linker.ld -o $@ build/boot.o build/isr.o build/kernel.o $(WALLS) $(LINUXBINS) $(WINBINS) $(LIBGCC)
 	grub-file --is-x86-multiboot $@ && echo "multiboot OK"
+build/BOOTX64.EFI: boot/tkboot.c
+	@mkdir -p build; x86_64-w64-mingw32-gcc -O2 -ffreestanding -nostdlib -nostartfiles -fno-stack-protector -mno-red-zone -fshort-wchar -Wall -Wl,--subsystem,10 -e efi_main -o $@ $<
+# a UEFI boot partition with Tenketsu Boot + the kernel (no GRUB): build/esp.img
+esp: build/BOOTX64.EFI build/tenketsu.kernel
+	rm -f build/esp.img; dd if=/dev/zero of=build/esp.img bs=1M count=64 2>/dev/null; mkfs.vfat -F 32 -n TKBOOT build/esp.img >/dev/null
+	objcopy --strip-debug build/tenketsu.kernel build/kernel.elf
+	mmd -i build/esp.img ::/EFI ::/EFI/BOOT ::/tenketsu; mcopy -i build/esp.img build/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; mcopy -i build/esp.img build/kernel.elf ::/tenketsu/kernel.elf
 iso: build/tenketsu.kernel
 	objcopy --strip-debug build/tenketsu.kernel iso/boot/tenketsu.kernel
 	grub-mkrescue -o tenketsu-kernel.iso iso

@@ -292,6 +292,17 @@ static void vfs_sync_to_table(void) {                /* /home -> FS[] (at boot a
 }
 
 /* ---------------------------------------------------------------- storage service: mount at boot, auto-save */
+/* a disk is only "blank" if the partition-table area (MBR + GPT) and the usual first-partition sectors are all zero */
+static int disk_blank(void) {
+    static const uint32_t probe[] = { 0, 1, 2, 3, 33, 34, 63, 64, 2048, 2049 };
+    uint8_t s[512];
+    for (int p = 0; p < 10; p++) {
+        if (probe[p] >= stor_sectors) continue;
+        if (!ata_rw_n(probe[p], s, 1, 0)) return 0;
+        for (int i = 0; i < 512; i++) if (s[i]) return 0;
+    }
+    return 1;
+}
 static void stor_init(void) {
     stor_ok = ata_identify();
     if (!stor_ok) { scpy(stor_status, "no disk - files stay in memory", 64); dbg("disk: none\n"); return; }
@@ -302,6 +313,10 @@ static void stor_init(void) {
         dbg("disk: loaded files\n");
     } else {
         int old = tkfs1_load();                       /* an older Tenketsu disk: keep its files */
+        if (!old && !disk_blank()) {                  /* SAFETY: never format a disk that holds anything else */
+            stor_ok = 0; scpy(stor_status, "disk has other data (Windows/Linux?) - left untouched", 64);
+            dbg("disk: has other data - NOT formatting it (files stay in memory)\n"); return;
+        }
         if (!vfs_format(stor_sectors)) { stor_ok = 0; scpy(stor_status, "disk too small", 64); return; }
         vfs_home(); vfs_sync_from_table();
         scpy(stor_status, "new disk (", 64); scat(stor_status, b); scat(stor_status, " MB) - formatted as TKFS2");

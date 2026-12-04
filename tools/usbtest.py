@@ -5,6 +5,7 @@ iso = sys.argv[1]
 for f in ("/tmp/u.sock", "/tmp/userial.log"):
     if os.path.exists(f): os.remove(f)
 subprocess.run(["dd", "if=/dev/zero", "of=/tmp/udisk.img", "bs=1M", "count=16"], capture_output=True)
+with open("/tmp/udisk.img", "r+b") as d: d.seek(510); d.write(bytes([0x55, 0xAA]))   # looks like a used disk: must NOT be formatted
 q = subprocess.Popen(["qemu-system-x86_64", "-cdrom", iso, "-drive", "file=/tmp/udisk.img,format=raw,if=ide,index=0", "-boot", "d",
     "-m", "256", "-vga", "std", "-display", "none", "-serial", "file:/tmp/userial.log", "-rtc", "base=localtime",
     "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0,id=ukbd", "-device", "usb-mouse,bus=xhci.0,id=umouse",
