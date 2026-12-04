@@ -113,7 +113,7 @@ static int linux_cmd(char *line) {
             uint32_t t0 = ticks;
             int code = linux_exec(LBIN[i].start, (uint32_t)(LBIN[i].end - LBIN[i].start), LBIN[i].name);
             if (code < 0 && lin_err[0]) { puts("  "); puts(lin_err); putc(10); return 1; }
-            puts("  [exited with code "); putu((uint32_t)code); puts(" after "); putu((ticks - t0) * 10); puts(" ms]\n");
+            puts("  [exited with code "); if (code < 0) { putc(0x2D); putu((uint32_t)-code); } else putu((uint32_t)code); puts(" after "); putu((ticks - t0) * 10); puts(" ms]\n");
             return 1;
         }
         puts("  no such program (type linux)\n"); return 1;
