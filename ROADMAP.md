@@ -17,6 +17,36 @@ Status key: [x] done and tested in CI - [~] started - [ ] not started
 - [x] tsh shell, TenketsuJS engine
 - [x] Crashing or runaway programs are stopped without taking down the OS
 
+## The real gap: architecture (read this first)
+Today Tenketsu is ONE program: kernel + desktop + ~95 apps compiled into a single binary, all running with full
+kernel power. That is why it feels like a demo even with many features:
+- one bug in any app can freeze or crash the whole system
+- apps cannot be installed, updated or removed - they are baked into the kernel
+- nobody else can write apps for it (no SDK, no stable interface)
+- everything runs one at a time (no multitasking), nothing is isolated (no memory protection)
+
+A real OS is layers, each one replaceable, with hard walls between them:
+
+    apps            separate program files on disk - installed, updated, removed on their own
+    libraries       C library, GUI toolkit, Tenketsu SDK, Win32 + Linux compatibility
+    services        window server (compositor), audio server, network manager, login, updater, indexer
+    system calls    the stable contract between programs and the kernel (never breaks old apps)
+    kernel          memory + processes + scheduler + drivers + file systems + network stack
+    hardware
+
+So the core of the plan is to turn Tenketsu from one program into that stack, in this order:
+1. 64-bit kernel (in progress)
+2. Paging + processes: every program in its own protected memory, a crash kills only that program
+3. A stable system call interface for Tenketsu's own programs (files, windows, input, sound, network, time)
+4. A window server: apps draw into their own buffers, the server composites them; the desktop shell becomes a program
+5. Move apps out of the kernel one by one into separate program files on the disk (Cursor's apps become real apps)
+6. SDK: C library + GUI toolkit + headers + docs, so anyone can build Tenketsu apps
+7. Then everything else in the inventory sits on top of this, the same way it does on Windows, Linux and macOS
+
+What makes an OS trustworthy is mostly invisible: stable interfaces that never break apps, isolation, data that is
+never lost (journaling, crash-safe saves), updates that can be rolled back, and a testing machine that runs every
+build on every change (our CI already does this - keep growing it).
+
 ## Milestone 1 - Solid core
 - [ ] Switch to 64-bit (x86-64)
 - [ ] Paging: each program gets its own protected memory
