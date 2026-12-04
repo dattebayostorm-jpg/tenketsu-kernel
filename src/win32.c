@@ -661,6 +661,11 @@ static int win_exec(const uint8_t *img, uint32_t size, const char *name, const c
                     if (nmiss >= 200 || nthunk >= 255) { scpy(win_err, "this program needs too many Windows functions Tenketsu does not have yet", 96); return -1; }
                     scpy(wmiss[nmiss], dll, 20); scat(wmiss[nmiss], "!"); scat(wmiss[nmiss], fn);
                     dbg("win32: not yet: "); dbg(wmiss[nmiss]); dbg("\n");
+                    if (!(ilt[k] & 0x80000000u)) {               /* debug: compare with the bytes in the file */
+                        uint32_t rva = ilt[k] & 0x7FFFFFFF; dbgn("  name rva ", rva); dbgn("  ilt entry at rva ", (uint32_t)&ilt[k] - base);
+                        for (int q = 0; q < nsec; q++) { const uint8_t *sh = sec + q * 40; uint32_t va = rd32(sh + 12), rs = rd32(sh + 16);
+                            if (rva >= va && rva < va + rs) { dbg("  in file: "); dbg((const char *)(img + rd32(sh + 20) + rva - va + 2)); dbg("\n"); } }
+                    }
                     uint8_t *t = wthunk + nthunk * 16; uint32_t id2 = 0x57000000u | W_MISSING, mi = (uint32_t)nmiss;
                     t[0] = 0xB8; kmemcpy(t + 1, &id2, 4); t[5] = 0xBB; kmemcpy(t + 6, &mi, 4); t[10] = 0xCD; t[11] = 0x80; t[12] = 0xC3;
                     f = t; nthunk++; nmiss++;
