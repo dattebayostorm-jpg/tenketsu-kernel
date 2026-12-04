@@ -66,8 +66,8 @@ launch photos; sleep 0.6; shot 16-photos
 launch settings; sleep 0.5; click 378 181; sleep 0.3; click 588 301; sleep 0.8; shot 17-settings
 launch task; sleep 1.5; shot 18-tasks
 launch about; sleep 0.6; shot 19-about
-launch terminal; typ clear; typ ifconfig; typ "ping 10.0.2.2"; typ "host example.com"; sleep 1; shot 20-network
-launch browser; sleep 0.6; shot 21-browser-home
+launch terminal; typ clear; typ ifconfig; typ "ping 10.0.2.2"; typ "host example.com"; sleep 5; shot 20-network
+key esc; sleep 0.5; launch browser; sleep 1.5; shot 21-browser-home
 typ "info.cern.ch"; sleep 4; shot 22-browser-cern
 key down; key down; sleep 0.4
 click 60 15; sleep 0.4; typ browser; sleep 0.5
