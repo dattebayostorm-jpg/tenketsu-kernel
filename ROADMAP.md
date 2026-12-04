@@ -53,7 +53,6 @@ Honest rule: we only tick a feature when it works as well as Windows 11 on the s
 | Area | Windows 11 has | Tenketsu: match first | Where we can beat it |
 |---|---|---|---|
 | Boot | ~10-20 s to desktop | fast boot from USB/SSD | boot in under 3 s |
-| Size | ~25+ GB install | small install | whole OS under 100 MB |
 | Privacy | telemetry, ads, Microsoft account push | local accounts | zero telemetry, zero ads, offline by default |
 | Desktop | Start, taskbar, snap layouts, widgets, virtual desktops | all of these | faster, no lag, themes from your own art |
 | Files | Explorer, tabs, search, OneDrive | Files with tabs + search | instant local search |
