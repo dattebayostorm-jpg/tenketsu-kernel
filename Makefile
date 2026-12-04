@@ -34,7 +34,7 @@ build/tenketsu.kernel: build/boot.o build/isr.o build/kernel.o $(WALLS) $(LINUXB
 	ld -m elf_x86_64 -T src/linker.ld -o $@ build/boot.o build/isr.o build/kernel.o $(WALLS) $(LINUXBINS) $(WINBINS) $(LIBGCC)
 	grub-file --is-x86-multiboot $@ && echo "multiboot OK"
 iso: build/tenketsu.kernel
-	cp build/tenketsu.kernel iso/boot/tenketsu.kernel
+	objcopy --strip-debug build/tenketsu.kernel iso/boot/tenketsu.kernel
 	grub-mkrescue -o tenketsu-kernel.iso iso
 run: iso
 	qemu-system-x86_64 -cdrom tenketsu-kernel.iso -m 256 -rtc base=localtime
