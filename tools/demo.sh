@@ -8,6 +8,7 @@ qemu-system-x86_64 -cdrom "$ISO" -drive file=/tmp/disk.img,format=raw,if=ide,ind
   -qmp unix:/tmp/q.sock,server,nowait -qmp unix:/tmp/r.sock,server,nowait &
 QPID=$!
 sleep 1.5
+for i in $(seq 900); do grep -qE "crypto self-test|PANIC" /tmp/serial.log 2>/dev/null && break; sleep 0.1; done; echo "kernel up after wait loop $i"
 # one persistent QMP connection per socket (a new connection per command dropped ~1 in 5 commands)
 mkfifo /tmp/qin /tmp/rin
 socat - UNIX-CONNECT:/tmp/q.sock < /tmp/qin > /tmp/qout.log &
