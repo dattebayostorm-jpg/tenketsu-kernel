@@ -17,7 +17,7 @@ jobs:
         run: bash tools/demo.sh tenketsu-kernel.iso
       - name: Explain a kernel panic (if any)
         if: always()
-        run: grep PANIC /tmp/serial.log || true; rip=$(grep -o 'PANIC rip=[0-9A-F]*' /tmp/serial.log | head -1 | cut -d= -f2); if [ -n "$rip" ]; then addr2line -f -i -e build/tenketsu.kernel 0x$rip; objdump -d build/tenketsu.kernel --start-address=0x$rip --stop-address=$(printf '0x%x' $((0x$rip + 16))) | tail -4; fi
+        run: echo SERIAL; head -c 3000 /tmp/serial.log || true; echo; echo QEMULOG; grep -m3 -B2 -A40 'Triple fault\|CPU Reset' /tmp/qemu.log | head -120 || true; grep PANIC /tmp/serial.log || true; rip=$(grep -o 'PANIC rip=[0-9A-F]*' /tmp/serial.log | head -1 | cut -d= -f2); if [ -n "$rip" ]; then addr2line -f -i -e build/tenketsu.kernel 0x$rip; objdump -d build/tenketsu.kernel --start-address=0x$rip --stop-address=$(printf '0x%x' $((0x$rip + 16))) | tail -4; fi
       - name: Add the test .exe files
         run: mkdir -p shots && cp build/win/*.exe shots/
       - uses: actions/upload-artifact@v4

@@ -4,7 +4,7 @@ set -u
 ISO=${1:-tenketsu-kernel.iso}
 mkdir -p shots /tmp/v
 dd if=/dev/zero of=/tmp/disk.img bs=1M count=8 2>/dev/null
-qemu-system-x86_64 -cdrom "$ISO" -drive file=/tmp/disk.img,format=raw,if=ide,index=0 -boot d -m 256 -vga std -display none -nic user,model=rtl8139 -serial file:/tmp/serial.log -rtc base=localtime \
+qemu-system-x86_64 -cdrom "$ISO" -drive file=/tmp/disk.img,format=raw,if=ide,index=0 -boot d -m 256 -vga std -display none -nic user,model=rtl8139 -serial file:/tmp/serial.log -no-reboot -d cpu_reset,guest_errors -D /tmp/qemu.log -rtc base=localtime \
   -qmp unix:/tmp/q.sock,server,nowait -qmp unix:/tmp/r.sock,server,nowait &
 QPID=$!
 sleep 1.5
