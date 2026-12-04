@@ -55,14 +55,15 @@ build on every change (our CI already does this - keep growing it).
 - [x] File system: TKFS2 on disk - folders, files up to 4 GB, inode table, block bitmap, cache; /home mirrors the apps; cd/pwd/mkdir/tree/cp/mv/df; FAT32 reader at /usb (long names, folders, copy into TKFS2), read-only
 
 ## Milestone 2 - Boots on a real laptop (Alienware first)
+- [x] Tenketsu Boot: our own UEFI bootloader (no GRUB): GOP screen, loads the kernel ELF, memory map, 64-bit hand-off - tested through OVMF firmware
 - [ ] UEFI native-resolution screen
 - [ ] ACPI: power off, battery %, lid, sleep
-- [ ] USB 3 (xHCI) -> USB keyboard, mouse, storage
+- [x] USB 3 (xHCI) -> USB keyboard, mouse, storage (own driver: rings, enumeration, HID boot, bulk-only SCSI; FAT32 on pen drives)
 - [ ] NVMe SSD (read-only first)
 - [ ] Intel audio: speakers + microphone
 - [ ] I2C touchpad
 - [ ] Wired Ethernet (common Intel / Realtek chips)
-- [ ] Safety guard: never write to a disk Tenketsu did not create
+- [x] Safety guard: never format a disk that has partitions or data (tested with a disk that has an MBR)
 
 ## Milestone 3 - Runs real software
 - [ ] Many more Linux system calls -> BusyBox and static Linux programs
@@ -117,7 +118,7 @@ Not waiting to be told: this is every part a real desktop OS needs. [x] done, [~
 [ ] file encryption · [ ] trash/recovery ([~] Recycle Bin) · [ ] file search index
 
 **Drivers:** [x] PS/2 keyboard + mouse · [x] framebuffer · [~] ATA disk · [x] RTL8139 network · [ ] UEFI GOP screen ·
-[ ] ACPI (power, battery, lid, buttons) · [ ] PCIe · [ ] USB xHCI + HID + mass storage + hubs · [ ] NVMe · [ ] AHCI SATA ·
+[ ] ACPI (power, battery, lid, buttons) · [ ] PCIe · [x] USB xHCI + HID + mass storage ([ ] hubs) · [ ] NVMe · [ ] AHCI SATA ·
 [ ] Intel HD Audio (speakers, mic, headphones) · [ ] I2C touchpad · [ ] Intel/Realtek Ethernet · [ ] Wi-Fi (long term) ·
 [ ] Bluetooth (long term) · [ ] webcam (USB video) · [ ] brightness, keyboard backlight · [ ] printers (IPP over network) ·
 [ ] multiple monitors · [ ] GPU acceleration (Intel first; NVIDIA not realistic)
