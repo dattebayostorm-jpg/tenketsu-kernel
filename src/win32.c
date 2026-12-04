@@ -344,6 +344,12 @@ static char **w_initial_env(void) { return w_env; }
 static void w_amsg_exit(int n) { (void)n; wouts("\nruntime error\n"); w__exit(255); }
 static void *w_signal(int s, void *h) { (void)s; (void)h; return 0; }
 static void w_nop(void) { }
+static char ***w_p_initenv(void) { return &w_initenv_v; }
+static void *w_p_iob(void) { return w_iob; }
+static char *w_lconv[12]; static char w_dot[2] = ".", w_empty[1];
+static void *w_localeconv(void) { w_lconv[0] = w_dot; for (int i = 1; i < 10; i++) w_lconv[i] = w_empty; return w_lconv; }
+static char *w_setlocale(int c, const char *l) { (void)c; (void)l; static char C[2] = "C"; return C; }
+static U32 w_wcslen(const uint16_t *s) { U32 n = 0; while (s[n]) n++; return n; }
 
 /* ---------------------------------------------------------------- kernel32 */
 static WAPI void k_ExitProcess(U32 c) { wsys(W_EXIT, c, 0, 0); }
@@ -495,7 +501,8 @@ static const WSym WSYMS[] = {
     S("_set_new_mode", w_ret0), S("_configthreadlocale", w_ret0), S("_set_invalid_parameter_handler", w_ret0), S("_seh_filter_exe", w_ret0),
     S("__initenv", &w_initenv_v), S("_environ", &w_environ_v), S("__argc", &w_argc), S("__argv", &w_argv_v), S("_acmdln", &w_acmdln), S("_fmode", &w_fmode),
     S("_commode", &w_commode), S("_amsg_exit", w_amsg_exit), S("_cexit", w_nop), S("_c_exit", w_nop), S("_lock", w_nop), S("_unlock", w_nop),
-    S("signal", w_signal),
+    S("signal", w_signal), S("__p___initenv", w_p_initenv), S("__p__iob", w_p_iob), S("localeconv", w_localeconv), S("setlocale", w_setlocale),
+    S("wcslen", w_wcslen), S("_ismbblead", w_ret0), S("_ismbbtrail", w_ret0), S("getenv", w_ret0), S("_getmbcp", w_ret0), S("___lc_codepage_func", w_ret0),
     /* kernel32.dll */
     S("ExitProcess", k_ExitProcess), S("GetStdHandle", k_GetStdHandle), S("WriteFile", k_WriteFile), S("ReadFile", k_ReadFile),
     S("WriteConsoleA", k_WriteConsoleA), S("WriteConsoleW", k_WriteConsoleW), S("CreateFileA", k_CreateFileA), S("CloseHandle", k_CloseHandle),
@@ -527,7 +534,7 @@ static const WSym WSYMS[] = {
     S("RaiseException", k_RaiseException), S("TerminateProcess", k_TerminateProcess), S("FormatMessageA", k_FormatMessageA),
     S("OutputDebugStringA", k_void1), S("GetTimeZoneInformation", k_GetTimeZoneInformation), S("SetThreadStackGuarantee", k_one1),
     S("SetErrorMode", k_zero1), S("GetErrorMode", k_zero0), S("InitializeSListHead", k_void1), S("IsValidCodePage", k_one1),
-    S("GetCPInfo", k_zero2), S("CreateEventA", k_zero4),
+    S("GetCPInfo", k_zero2), S("CreateEventA", k_zero4), S("IsDBCSLeadByteEx", k_zero2), S("IsDBCSLeadByte", k_zero1),
     /* user32.dll, advapi32.dll */
     S("MessageBoxA", u_MessageBoxA), S("MessageBoxW", u_MessageBoxW), S("MessageBeep", k_one1), S("GetUserNameA", a_GetUserNameA),
 };

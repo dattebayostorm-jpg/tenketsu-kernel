@@ -10,9 +10,11 @@ jobs:
       - name: Tools
         run: sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq && sudo DEBIAN_FRONTEND=noninteractive timeout 600 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install --no-install-recommends -y -qq gcc-multilib grub-pc-bin grub-common xorriso mtools qemu-system-x86 imagemagick socat ffmpeg grub-efi-amd64-bin fonts-noto-core fonts-noto-color-emoji fonts-dejavu-core python3-pil gcc-mingw-w64-i686 >/dev/null
       - name: Build
-        run: make iso && ls -la build tenketsu-kernel.iso
+        run: make iso && ls -la build tenketsu-kernel.iso && for f in build/win/*.exe; do echo "== $f"; i686-w64-mingw32-objdump -p $f | grep -E 'DLL Name|^\s+[0-9a-f]+\s+[0-9]+\s+[_A-Za-z]|ImageBase|SizeOfImage' || true; done
       - name: Boot it in QEMU, use the desktop, record a video
         run: bash tools/demo.sh tenketsu-kernel.iso
+      - name: Add the test .exe files
+        run: mkdir -p shots && cp build/win/*.exe shots/
       - uses: actions/upload-artifact@v4
         with: {name: tenketsu-os, path: "shots/*"}
       - name: Publish
