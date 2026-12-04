@@ -73,3 +73,43 @@ DirectX games, and running every Windows app. For those, the Debian-based Tenket
 ## Who does what
 - Claude: kernel, drivers, core systems (everything in Milestones 1-4)
 - Cursor: apps, UI, art, App Store front end
+
+## Everything a full OS has - the complete inventory (Claude owns this list)
+Not waiting to be told: this is every part a real desktop OS needs. [x] done, [~] partial, [ ] to build.
+
+**Kernel core:** [~] 64-bit boot · [ ] paging + per-process memory · [ ] physical memory manager · [ ] kernel heap with free ·
+[ ] processes + threads + scheduler · [ ] mutexes, semaphores, wait queues · [ ] timers (APIC/HPET), high-res clock ·
+[ ] SMP (all CPU cores) · [~] system call layer · [ ] signals / process kill · [ ] pipes + shared memory between programs ·
+[~] crash handling (user programs: done) · [ ] kernel logs (dmesg) · [ ] power management (sleep, hibernate, CPU frequency)
+
+**Storage:** [~] own disk format (TKFS) · [ ] virtual file system with folders, permissions, timestamps · [ ] FAT32 · [ ] exFAT ·
+[ ] NTFS read · [ ] ext4 read · [ ] disk partitions (GPT/MBR) · [ ] disk cache · [ ] journaling (no corruption on power loss) ·
+[ ] file encryption · [ ] trash/recovery ([~] Recycle Bin) · [ ] file search index
+
+**Drivers:** [x] PS/2 keyboard + mouse · [x] framebuffer · [~] ATA disk · [x] RTL8139 network · [ ] UEFI GOP screen ·
+[ ] ACPI (power, battery, lid, buttons) · [ ] PCIe · [ ] USB xHCI + HID + mass storage + hubs · [ ] NVMe · [ ] AHCI SATA ·
+[ ] Intel HD Audio (speakers, mic, headphones) · [ ] I2C touchpad · [ ] Intel/Realtek Ethernet · [ ] Wi-Fi (long term) ·
+[ ] Bluetooth (long term) · [ ] webcam (USB video) · [ ] brightness, keyboard backlight · [ ] printers (IPP over network) ·
+[ ] multiple monitors · [ ] GPU acceleration (Intel first; NVIDIA not realistic)
+
+**Networking:** [x] IPv4, DHCP, DNS, TCP, UDP, HTTP · [x] TLS 1.3 · [ ] certificate verification · [ ] IPv6 · [ ] HTTP/2 ·
+[ ] Wi-Fi security (WPA2/WPA3) · [ ] VPN · [~] firewall · [ ] network file sharing · [ ] proxy settings
+
+**Security:** [x] password login (salted hash) · [ ] multiple users + permissions · [ ] admin prompts (like UAC) ·
+[ ] app sandboxing + permissions (camera, mic, files) · [ ] secure boot signing · [ ] disk encryption · [ ] updates signed + verified ·
+[ ] audit log · [ ] antivirus-style scanner
+
+**Desktop + UI:** [x] window manager, dock, launcher, lock screen, notifications, quick settings, wallpapers, themes ·
+[x] shortcuts, emoji, clipboard history, snipping · [ ] virtual desktops · [ ] snap layouts · [ ] window animations at 60 fps ·
+[ ] fonts: any TrueType font, Hindi/Telugu/all Indian scripts · [ ] high-DPI scaling · [ ] accessibility: screen reader, captions,
+high contrast, voice typing · [ ] drag and drop between apps · [ ] widgets
+
+**Programs + compatibility:** [~] Linux programs · [~] Windows .exe (console done) · [ ] Windows GUI apps (user32/gdi32) ·
+[ ] SDL2 games · [x] JavaScript engine · [ ] Python runtime · [ ] own C library + SDK · [ ] dynamic libraries (.so/.dll loading) ·
+[ ] package manager + App Store installs · [ ] auto-updates
+
+**Apps (Cursor):** [x] ~95 apps · [ ] real web browser engine (CSS layout, more JS) · [ ] media player (MP3/MP4 decoding) ·
+[ ] PDF viewer · [ ] image formats (PNG/JPEG decode) · [ ] office files (DOCX/XLSX open) · [ ] email client · [ ] camera app
+
+**System tools:** [x] terminal + shell · [x] task manager · [x] settings / control panel · [ ] installer to disk ·
+[ ] recovery mode + safe mode · [ ] backup/restore to USB · [ ] system restore points · [ ] diagnostics / hardware info · [ ] OTA updates
