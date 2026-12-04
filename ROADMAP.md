@@ -52,7 +52,7 @@ build on every change (our CI already does this - keep growing it).
 - [x] Paging: each program gets its own protected memory (kernel-only pages, demand-paged heap/stack, pages freed on exit, poke test)
 - [x] Real memory manager: kernel heap with free + physical page frame allocator (self-test at boot)
 - [x] Multitasking: programs are pre-empted tasks (own kernel stack + address space), desktop stays live, sleep without CPU, background (&), tasks/kill/Ctrl+C; threads inside one program: not yet
-- [ ] File system layer: folders, big files, FAT32 (USB sticks)
+- [x] File system: TKFS2 on disk - folders, files up to 4 GB, inode table, block bitmap, cache; /home mirrors the apps; cd/pwd/mkdir/tree/cp/mv/df  (FAT32 for USB sticks: next)
 
 ## Milestone 2 - Boots on a real laptop (Alienware first)
 - [ ] UEFI native-resolution screen
@@ -112,7 +112,7 @@ Not waiting to be told: this is every part a real desktop OS needs. [x] done, [~
 [ ] SMP (all CPU cores) · [~] system call layer · [ ] signals / process kill · [ ] pipes + shared memory between programs ·
 [~] crash handling (user programs: done) · [ ] kernel logs (dmesg) · [ ] power management (sleep, hibernate, CPU frequency)
 
-**Storage:** [~] own disk format (TKFS) · [ ] virtual file system with folders, permissions, timestamps · [ ] FAT32 · [ ] exFAT ·
+**Storage:** [x] own disk format (TKFS2) · [~] file system with folders + timestamps (permissions: not yet) · [ ] FAT32 · [ ] exFAT ·
 [ ] NTFS read · [ ] ext4 read · [ ] disk partitions (GPT/MBR) · [ ] disk cache · [ ] journaling (no corruption on power loss) ·
 [ ] file encryption · [ ] trash/recovery ([~] Recycle Bin) · [ ] file search index
 
