@@ -90,7 +90,8 @@ STATUS EFIAPI efi_main(HANDLE img, SysTab *st) {
         if (*(u32 *)ph != 1) continue;
         u64 off = *(u64 *)(ph + 8), pa = *(u64 *)(ph + 24), fsz = *(u64 *)(ph + 32), msz = *(u64 *)(ph + 40);
         u64 a = pa & ~0xFFFull, pages = (pa + msz - a + 4095) / 4096;
-        CALL(BS_ALLOC_PAGES, STATUS (EFIAPI *)(u32, u32, UINTN, u64 *))(2, 2, pages, &a);   /* claim it (AllocateAddress) */
+        if (CALL(BS_ALLOC_PAGES, STATUS (EFIAPI *)(u32, u32, UINTN, u64 *))(2, 2, pages, &a))   /* claim it (AllocateAddress) */
+            ser("tkboot: WARNING the kernel's memory was not free - the firmware may be using it\n");
         u8 *d = (u8 *)pa;
         for (u64 k = 0; k < fsz; k++) d[k] = elf[off + k];
         for (u64 k = fsz; k < msz; k++) d[k] = 0;
@@ -115,6 +116,7 @@ STATUS EFIAPI efi_main(HANDLE img, SysTab *st) {
     bi.fb_addr = gop->mode->fb; bi.fb_pitch = gi->stride * 4; bi.fb_width = gi->w; bi.fb_height = gi->h; bi.fb_bpp = 32; bi.fb_type = 1;
     say("screen "); hex(gi->w); say(" x "); hex(gi->h); say(" - starting Tenketsu\n"); ser("tkboot: jumping to the kernel\n");
     static u8 map[64 * 1024]; UINTN key = 0, dsz = 0; u32 dver;
+    static struct __attribute__((packed)) { u32 size; u64 base, len; u32 type; } mbmap[256];
     for (int tries = 0; tries < 4; tries++) {
         UINTN msz = sizeof(map);
         if (CALL(BS_GET_MMAP, STATUS (EFIAPI *)(UINTN *, void *, UINTN *, UINTN *, u32 *))(&msz, map, &key, &dsz, &dver)) continue;
@@ -124,6 +126,17 @@ STATUS EFIAPI efi_main(HANDLE img, SysTab *st) {
             if (m->type >= 1 && m->type <= 7) { u64 e = m->phys + m->pages * 4096; if (e > top && e <= 0x100000000ull) top = e; }
         }
         bi.mem_upper = (u32)((top - 0x100000) / 1024);
+        /* hand the kernel the memory map in multiboot form: 1 free, 2 reserved, 3 ACPI tables, 4 ACPI NVS.
+           Boot-services and loader memory is free once we leave UEFI; runtime-services memory never is. */
+        u32 n = 0;
+        for (UINTN o = 0; o + dsz <= msz; o += dsz) {
+            MemDesc *m = (MemDesc *)(map + o);
+            u32 t = (m->type == 7 || (m->type >= 1 && m->type <= 4)) ? 1 : m->type == 9 ? 3 : m->type == 10 ? 4 : m->type == 8 ? 5 : 2;
+            u64 b = m->phys, l = m->pages * 4096;
+            if (n && mbmap[n - 1].type == t && mbmap[n - 1].base + mbmap[n - 1].len == b) mbmap[n - 1].len += l;
+            else if (n < 256) { mbmap[n].size = 20; mbmap[n].base = b; mbmap[n].len = l; mbmap[n].type = t; n++; }
+        }
+        if ((u64)mbmap + n * sizeof(mbmap[0]) < 0x100000000ull) { bi.mmap_addr = (u32)(u64)mbmap; bi.mmap_length = n * (u32)sizeof(mbmap[0]); bi.flags |= 1u << 6; }
         if (CALL(BS_EXIT_BS, STATUS (EFIAPI *)(HANDLE, UINTN))(img, key) == 0) {
             ((void (__attribute__((sysv_abi)) *)(u32, BootInfo *))entry)(0x2BADB002, &bi);    /* never returns */
         }

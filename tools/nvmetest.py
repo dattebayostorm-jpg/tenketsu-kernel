@@ -44,6 +44,7 @@ tap("meta_l"); time.sleep(1); typ("terminal"); tap("ret"); time.sleep(1.5)
 typ("nvme\n"); time.sleep(1.5); typ("nvme read 300000\n"); time.sleep(1.5)
 shot("83-nvme-ssd")
 typ("clear\n"); time.sleep(0.5); typ("acpi\n"); time.sleep(1.5); shot("84-acpi")
+typ("clear\n"); time.sleep(0.5); typ("memmap\n"); time.sleep(1.5); shot("88-memory-map")
 typ("poweroff\n")                                  # ACPI power off: QEMU must exit by itself
 off = False
 for _ in range(150):

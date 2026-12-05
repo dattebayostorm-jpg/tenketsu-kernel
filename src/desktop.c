@@ -1412,6 +1412,7 @@ static int term_extra(char *line) {
     if (tasks_cmd(line)) return 1;
     if (usb_cmd(line)) return 1;
     if (nvme_cmd(line)) return 1;
+    if (mm_cmd(line)) return 1;
     if (acpi_cmd(line)) return 1;
     if (hda_cmd_term(line)) return 1;
     if (fat_cmd(line)) return 1;
@@ -1482,6 +1483,10 @@ static void desktop(void) {
     stor_init();
     acct_load();
     dbg(mm_selftest() ? "memory manager self-test: PASS" : "memory manager self-test: FAIL"); dbgn("  free page frames: ", pmm_total - pmm_used);
+    if (mm_nrgn) {
+        dbgn("memory: firmware map regions ", (uint32_t)mm_nrgn); dbgn("memory: free RAM MB ", mm_usable_kb / 1024);
+        dbgn("memory: kernel heap limit MB ", kheap_end >> 20); dbg(mm_kernel_ok ? "memory: kernel in free RAM\n" : "memory: WARNING kernel overlaps reserved RAM\n");
+    } else dbg("memory: no firmware map, using the size guess\n");
     { int r = crypto_selftest(); dbg("Tenketsu crypto self-test: "); dbg(r == 31 ? "ALL PASS" : "FAIL"); dbgn("  mask=", (uint32_t)r); }
     outc = term_putc; clearfn = term_clear; out_width = TCOLS; extra_cmd = term_extra; tsh_key_hook = tsh_key;
     splash();
@@ -1574,9 +1579,13 @@ void kmain(uint32_t magic, struct mb_info *mb) {
     timer_init(100);
     __asm__ volatile("sti");
     int ok = magic == 0x2BADB002;
+    static struct mb_info mbc;                        /* copy the boot info before the heap can grow over it */
+    if (ok) { for (uint32_t i = 0; i < sizeof mbc; i++) ((volatile uint8_t *)&mbc)[i] = ((uint8_t *)mb)[i]; mb = &mbc; }
+    if (ok && (mb->flags & (1u << 6)) && mb->mmap_length) mm_read_map(mb->mmap_addr, mb->mmap_length);
     if (ok && (mb->flags & (1u << 31)) && mb->config_table) acpi_rsdp_hint = mb->config_table;   /* Tenketsu Boot passes the ACPI RSDP */
     mem_total_kb = (ok && (mb->flags & 1)) ? mb->mem_upper + 1024 : 0;
     heap = heap_start = ((uint32_t)kernel_end + 0xFFF) & ~0xFFFu;
+    mm_limit_heap();
     stack_guard_init();
     task_init();
     pmm_init();
