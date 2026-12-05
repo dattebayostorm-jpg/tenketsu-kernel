@@ -46,6 +46,9 @@ try:
         def pitch(a):
             c = sum(1 for k in range(1, len(a)) if a[k - 1] < 0 <= a[k]); return c / (len(a) / rate)
         n3 = len(seg) // 3
+        print('samples (first tone, every sample):', list(seg[2000:2240]))
+        print('samples (second tone):', list(seg[-6000:-5760]))
+        import shutil; shutil.copy('/tmp/tk.wav', 'shots/tk.wav')
         p1, p2 = pitch(seg[:n3]), pitch(seg[-n3:])
         print("first tone %.0f Hz, second tone %.0f Hz, ratio %.2f (wanted 2.00 - clock drift in CI cancels out)" % (p1, p2, p2 / p1 if p1 else 0))
         print("HD Audio tone OK:", p1 > 0 and abs(p2 / p1 - 2.0) < 0.1)
