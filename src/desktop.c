@@ -1019,9 +1019,11 @@ static void notify(const char *t, const char *x) {
 }
 static void net_off(void) { if (net_found && net_up) { outb((uint16_t)(nio + 0x37), 0); net_up = 0; net_log("network turned off", ""); } }
 static void lock_now(void) { locked = 1; unlocking = 0; launcher = 0; }
-static void do_restart(void) { uint8_t g = 0x02; while (g & 0x02) g = inb(0x64); outb(0x64, 0xFE); }
+static void acpi_poweroff(void); static void acpi_reset(void);
+static void do_restart(void) { acpi_reset(); uint8_t g = 0x02; while (g & 0x02) g = inb(0x64); outb(0x64, 0xFE); }
 static void do_shutdown(void) {
     for (int i = 0; i <= 20; i++) { fx_shutdown_frame(i, 20); flip(); sleep_ms(40); }
+    acpi_poweroff();                                                       /* real ACPI power off */
     outw(0x604, 0x2000); outw(0xB004, 0x2000); outw(0x4004, 0x3400);       /* QEMU / Bochs / VirtualBox power off */
     tgt = bb; set32(bb, 0, (uint32_t)(FW * FH)); ftc(FW / 2, FH / 2 - 10, "It's now safe to turn off your computer.", 0xE2E8F0, &F_MID); flip();
     for (;;) __asm__ volatile("cli; hlt");
@@ -1399,6 +1401,7 @@ static void on_release(int x, int y) {
 #include "vfs.c"
 #include "usb.c"
 #include "nvme.c"
+#include "acpi.c"
 #include "fat.c"
 #include "win32.c"
 /* ================================================================== terminal extras: files + open */
@@ -1407,6 +1410,7 @@ static int term_extra(char *line) {
     if (tasks_cmd(line)) return 1;
     if (usb_cmd(line)) return 1;
     if (nvme_cmd(line)) return 1;
+    if (acpi_cmd(line)) return 1;
     if (fat_cmd(line)) return 1;
     if (vfs_cmd(line)) return 1;
     if (linux_cmd(line)) return 1;
@@ -1455,6 +1459,7 @@ static void desktop(void) {
     mouse_init();
     usb_init();                                       /* USB keyboard, mouse and pen drives */
     nvme_init();                                      /* NVMe SSD, read-only */
+    acpi_init();                                      /* ACPI: tables, power off, restart, CPU cores */
     cpu_detect();
     WALLS[0] = (const uint32_t *)_binary_wall0_raw_start; BLURS[0] = (const uint32_t *)_binary_wall0b_raw_start;
     WALLS[1] = (const uint32_t *)_binary_wall1_raw_start; BLURS[1] = (const uint32_t *)_binary_wall1b_raw_start;
@@ -1565,6 +1570,7 @@ void kmain(uint32_t magic, struct mb_info *mb) {
     timer_init(100);
     __asm__ volatile("sti");
     int ok = magic == 0x2BADB002;
+    if (ok && (mb->flags & (1u << 31)) && mb->config_table) acpi_rsdp_hint = mb->config_table;   /* Tenketsu Boot passes the ACPI RSDP */
     mem_total_kb = (ok && (mb->flags & 1)) ? mb->mem_upper + 1024 : 0;
     heap = heap_start = ((uint32_t)kernel_end + 0xFFF) & ~0xFFFu;
     stack_guard_init();

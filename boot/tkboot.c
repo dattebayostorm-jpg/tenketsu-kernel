@@ -89,6 +89,15 @@ STATUS EFIAPI efi_main(HANDLE img, SysTab *st) {
     if (!entry) halt("kernel has no 64-bit entry");
     /* 4. memory size, framebuffer, leave UEFI, jump */
     bi.flags = 1 | (1u << 12); bi.mem_lower = 640;
+    /* ACPI: on UEFI machines the RSDP is in the firmware's configuration table, not in the old BIOS area.
+       Hand it over in config_table, with flag bit 31 meaning "this is the ACPI RSDP" (GRUB never sets it). */
+    for (UINTN i = 0; i < ST->ncfg; i++) {
+        u8 *e = (u8 *)ST->cfg + i * 24; GUID *g = (GUID *)e; u64 addr = *(u64 *)(e + 16);
+        int acpi2 = g->a == 0x8868e871 && g->b == 0xe4f1 && g->c == 0x11d3, acpi1 = g->a == 0xeb9d2d30 && g->b == 0x2d88 && g->c == 0x11d3;
+        if ((acpi2 || (acpi1 && !(bi.flags & (1u << 31)))) && addr && addr < 0x100000000ull) {
+            bi.config_table = (u32)addr; bi.flags |= 1u << 31; ser("tkboot: found the ACPI tables\n");
+        }
+    }
     bi.fb_addr = gop->mode->fb; bi.fb_pitch = gi->stride * 4; bi.fb_width = gi->w; bi.fb_height = gi->h; bi.fb_bpp = 32; bi.fb_type = 1;
     say("screen "); hex(gi->w); say(" x "); hex(gi->h); say(" - starting Tenketsu\n"); ser("tkboot: jumping to the kernel\n");
     static u8 map[64 * 1024]; UINTN key = 0, dsz = 0; u32 dver;

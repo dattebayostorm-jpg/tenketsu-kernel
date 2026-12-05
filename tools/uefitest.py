@@ -24,4 +24,5 @@ for _ in range(600):
     time.sleep(0.1)
 time.sleep(5); shot("91-booted-by-tenketsu-boot")
 q.terminate(); time.sleep(1)
-print(open("/tmp/bserial.log", errors="ignore").read())
+log = open("/tmp/bserial.log", errors="ignore").read(); print(log)
+print("ACPI via Tenketsu Boot:", "tkboot: found the ACPI tables" in log and "acpi: RSDP found" in log)

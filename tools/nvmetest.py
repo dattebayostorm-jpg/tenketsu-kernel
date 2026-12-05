@@ -43,8 +43,17 @@ tap("ret"); time.sleep(1.5)
 tap("meta_l"); time.sleep(1); typ("terminal"); tap("ret"); time.sleep(1.5)
 typ("nvme\n"); time.sleep(1.5); typ("nvme read 300000\n"); time.sleep(1.5)
 shot("83-nvme-ssd")
-q.terminate(); time.sleep(1)
+typ("clear\n"); time.sleep(0.5); typ("acpi\n"); time.sleep(1.5); shot("84-acpi")
+typ("poweroff\n")                                  # ACPI power off: QEMU must exit by itself
+off = False
+for _ in range(150):
+    if q.poll() is not None: off = True; break
+    time.sleep(0.1)
+if not off: q.terminate()
+time.sleep(1)
 after = hashlib.sha256(open("/tmp/nvme.img", "rb").read()).hexdigest()
 log = open("/tmp/nserial.log", errors="ignore").read()
 print("\n".join(l for l in log.splitlines() if l.startswith("nvme")))
+print("\n".join(l for l in log.splitlines() if l.startswith("acpi")))
 print("NVMe SSD unchanged:", before == after)
+print("Powered off by Tenketsu (ACPI):", off)
