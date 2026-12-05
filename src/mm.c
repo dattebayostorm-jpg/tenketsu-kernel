@@ -7,7 +7,7 @@
  *     It owns all RAM above the kernel heap; programs' pages (vm.c) come from here.
  */
 #define KHEAP_MAGIC 0x4B484550u
-#define KHEAP_END   0x06000000u                 /* kernel heap may grow up to 96 MB */
+#define KHEAP_END   0x08000000u                 /* kernel heap may grow up to 128 MB (user programs start there) */
 typedef struct KBlk { uint64_t size; struct KBlk *next; uint32_t free, magic; uint64_t pad; } KBlk;   /* 32 bytes */
 static KBlk *kh_first, *kh_last;
 static uint32_t kh_live, kh_freed_total;

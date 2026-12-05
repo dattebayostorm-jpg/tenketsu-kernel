@@ -50,10 +50,24 @@ STATUS EFIAPI efi_main(HANDLE img, SysTab *st) {
     /* 1. screen */
     Gop *gop = 0;
     if (CALL(BS_LOCATE_PROTO, STATUS (EFIAPI *)(const GUID *, void *, void **))(&GOP_G, 0, (void **)&gop) || !gop) halt("no graphics (GOP)");
+    /* native resolution: the biggest mode the screen offers tells us its shape (16:9, 16:10, 3:2...).
+       Pick the largest mode with that same shape that fits 1920x1200 (sharp, and fits the kernel's memory);
+       if none has that shape, the largest that fits; if nothing fits, keep the firmware's mode. */
+    u32 nw = 0, nh = 0, best = 0xFFFFFFFF, bw = 0, bh = 0; int same = 0;
     for (u32 m = 0; m < gop->mode->maxmode; m++) {
         UINTN sz; GopInfo *in;
-        if (gop->query(gop, m, &sz, &in) == 0 && in->w == 1024 && in->h == 768 && (in->fmt == 0 || in->fmt == 1)) { gop->set(gop, m); break; }
+        if (gop->query(gop, m, &sz, &in) == 0 && (in->fmt == 0 || in->fmt == 1) && (u64)in->w * in->h > (u64)nw * nh) { nw = in->w; nh = in->h; }
     }
+    for (u32 m = 0; m < gop->mode->maxmode; m++) {
+        UINTN sz; GopInfo *in;
+        if (gop->query(gop, m, &sz, &in) || !(in->fmt == 0 || in->fmt == 1) || in->w > 1920 || in->h > 1200 || in->w < 800) continue;
+        int s = (u64)in->w * nh == (u64)in->h * nw;
+        if ((s && !same) || (s == same && (u64)in->w * in->h > (u64)bw * bh)) { best = m; bw = in->w; bh = in->h; same = s; }
+    }
+    if (best != 0xFFFFFFFF) gop->set(gop, best);
+    { char b[48]; int k = 0; u32 v[2] = { gop->mode->info->w, gop->mode->info->h };
+      for (int j = 0; j < 2; j++) { char t[12]; int n = 0; u32 x = v[j]; do { t[n++] = (char)('0' + x % 10); x /= 10; } while (x); while (n) b[k++] = t[--n]; b[k++] = j ? '\n' : 'x'; }
+      b[k] = 0; ser("tkboot: screen "); ser(b); }
     GopInfo *gi = gop->mode->info;
     /* 2. kernel file from our own partition */
     LoadedImage *li; Sfs *fs; File *root, *kf;
