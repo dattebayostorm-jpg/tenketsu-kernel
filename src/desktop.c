@@ -183,8 +183,9 @@ static void scpy(char *d, const char *s, int max) { int i = 0; while (s[i] && i 
 static void two(char *d, int n) { d[0] = (char)('0' + n / 10 % 10); d[1] = (char)('0' + n % 10); d[2] = 0; }
 
 /* PC speaker */
-static void beep_on(uint32_t hz) { if (hz < 20) hz = 20; uint32_t d = 1193180 / hz; outb(0x43, 0xB6); outb(0x42, (uint8_t)(d & 0xFF)); outb(0x42, (uint8_t)(d >> 8)); outb(0x61, (uint8_t)(inb(0x61) | 3)); }
-static void beep_off(void) { outb(0x61, (uint8_t)(inb(0x61) & 0xFC)); }
+static int hda_ok; static void hda_tone(uint32_t hz); static void hda_stop(void);
+static void beep_on(uint32_t hz) { if (hda_ok) { hda_tone(hz); return; } if (hz < 20) hz = 20; uint32_t d = 1193180 / hz; outb(0x43, 0xB6); outb(0x42, (uint8_t)(d & 0xFF)); outb(0x42, (uint8_t)(d >> 8)); outb(0x61, (uint8_t)(inb(0x61) | 3)); }
+static void beep_off(void) { if (hda_ok) { hda_stop(); return; } outb(0x61, (uint8_t)(inb(0x61) & 0xFC)); }
 
 /* wallpapers */
 static int nwall = 4;
@@ -1402,6 +1403,7 @@ static void on_release(int x, int y) {
 #include "usb.c"
 #include "nvme.c"
 #include "acpi.c"
+#include "hda.c"
 #include "fat.c"
 #include "win32.c"
 /* ================================================================== terminal extras: files + open */
@@ -1411,6 +1413,7 @@ static int term_extra(char *line) {
     if (usb_cmd(line)) return 1;
     if (nvme_cmd(line)) return 1;
     if (acpi_cmd(line)) return 1;
+    if (hda_cmd_term(line)) return 1;
     if (fat_cmd(line)) return 1;
     if (vfs_cmd(line)) return 1;
     if (linux_cmd(line)) return 1;
@@ -1460,6 +1463,7 @@ static void desktop(void) {
     usb_init();                                       /* USB keyboard, mouse and pen drives */
     nvme_init();                                      /* NVMe SSD, read-only */
     acpi_init();                                      /* ACPI: tables, power off, restart, CPU cores */
+    hda_init();                                       /* HD Audio: real speakers */
     cpu_detect();
     WALLS[0] = (const uint32_t *)_binary_wall0_raw_start; BLURS[0] = (const uint32_t *)_binary_wall0b_raw_start;
     WALLS[1] = (const uint32_t *)_binary_wall1_raw_start; BLURS[1] = (const uint32_t *)_binary_wall1b_raw_start;
