@@ -48,11 +48,19 @@ static int hda_conns(int c, int nid, int *out, int max) {
     }
     return k;
 }
+static int hda_afg;                                         /* the audio function group node (default amp caps) */
 static void hda_unmute(int c, int nid) {
-    uint32_t caps = hda_param(c, nid, 0x12);              /* output amp: set to ~90 % of its steps, unmuted */
-    uint32_t steps = (caps >> 8) & 0x7F, g = steps ? steps * 9 / 10 : (caps & 0x7F);
-    hda_cmd(c, nid, (0x3u << 16) | 0xB000u | g);
-    for (int i = 0; i < 4; i++) hda_cmd(c, nid, (0x3u << 16) | 0x7000u | ((uint32_t)i << 8) | (hda_param(c, nid, 0x0D) & 0x7F));   /* input amps */
+    uint32_t wc = hda_param(c, nid, 0x09);                  /* widget caps: bit 1 input amp, bit 2 output amp, bit 3 own amp caps */
+    if (wc & 4) {                                           /* output amp: ~90 % of its steps, unmuted */
+        uint32_t caps = hda_param(c, (wc & 8) ? nid : hda_afg, 0x12);
+        uint32_t steps = (caps >> 8) & 0x7F, g = steps ? steps * 9 / 10 : (caps & 0x7F);
+        hda_cmd(c, nid, (0x3u << 16) | 0xB000u | g);
+    }
+    if ((wc & 2) && ((wc >> 20) & 15) != 0) {               /* input amps (mixers, selectors, pins): 0 dB, unmuted */
+        uint32_t g = hda_param(c, (wc & 8) ? nid : hda_afg, 0x0D) & 0x7F;
+        int conn[16], n = hda_conns(c, nid, conn, 16); if (!n) n = 1;
+        for (int i = 0; i < n; i++) hda_cmd(c, nid, (0x3u << 16) | 0x7000u | ((uint32_t)i << 8) | g);
+    }
     hda_set(c, nid, 0x705, 0);                              /* power state D0 */
 }
 /* depth-first: from a pin/mixer/selector towards a DAC; selects the connection and unmutes on the way back */
@@ -73,6 +81,7 @@ static int hda_setup_codec(int c) {
     hda_vendor = hda_param(c, 0, 0x00);
     for (int g = fs; g < fs + fn; g++) {
         if ((hda_param(c, g, 0x05) & 255) != 1) continue;   /* audio function group */
+        hda_afg = g;
         hda_set(c, g, 0x705, 0);
         uint32_t w = hda_param(c, g, 0x04); int ws = (int)((w >> 16) & 255), wn = (int)(w & 255);
         static const int want[3] = { 1, 2, 0 };            /* speaker, then headphones, then line out */
