@@ -341,6 +341,7 @@ static void net_log(const char *a, const char *b) {
 }
 
 /* ------------------------------------------------------------------ high level */
+static void dbg(const char *s);
 static void net_init(void) {
     net_found = rtl_init(); if (net_found) { net_card = 1; net_card_name = "Realtek RTL8139"; }
     if (!net_found) net_found = e1k_init();
