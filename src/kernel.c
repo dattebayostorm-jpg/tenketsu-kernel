@@ -355,7 +355,7 @@ struct mb_info {
     uint32_t vbe_control_info, vbe_mode_info; uint16_t vbe_mode, vbe_seg, vbe_off, vbe_len;
     uint64_t fb_addr; uint32_t fb_pitch, fb_width, fb_height; uint8_t fb_bpp, fb_type;
 } __attribute__((packed));
-extern char kernel_end[];
+extern char kernel_start[], kernel_end[];
 static uint32_t heap, heap_start, mem_total_kb;
 extern uint8_t stack_bottom[];
 /* fill the unused part of the kernel stack with a pattern so we can measure the deepest use */

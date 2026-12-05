@@ -31,7 +31,7 @@ build/win32u.o: build/win32u.bin
 build/%.o: src/%.s
 	@mkdir -p build; as $(ASFLAGS) $< -o $@
 build/tenketsu.kernel: build/boot.o build/isr.o build/kernel.o $(WALLS) $(LINUXBINS) $(WINBINS) src/linker.ld
-	ld -m elf_x86_64 -T src/linker.ld -o $@ build/boot.o build/isr.o build/kernel.o $(WALLS) $(LINUXBINS) $(WINBINS) $(LIBGCC)
+	ld -m elf_x86_64 -z max-page-size=0x1000 -T src/linker.ld -o $@ build/boot.o build/isr.o build/kernel.o $(WALLS) $(LINUXBINS) $(WINBINS) $(LIBGCC)
 	grub-file --is-x86-multiboot $@ && echo "multiboot OK"
 build/BOOTX64.EFI: boot/tkboot.c
 	@mkdir -p build; x86_64-w64-mingw32-gcc -O2 -ffreestanding -nostdlib -nostartfiles -fno-stack-protector -mno-red-zone -fshort-wchar -Wall -Wl,--subsystem,10 -e efi_main -o $@ $<

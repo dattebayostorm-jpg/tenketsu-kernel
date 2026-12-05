@@ -84,7 +84,7 @@ STATUS EFIAPI efi_main(HANDLE img, SysTab *st) {
     /* 3. ELF64 segments */
     if (!(elf[0] == 0x7F && elf[1] == 'E' && elf[2] == 'L' && elf[3] == 'F' && elf[4] == 2)) halt("kernel is not a 64-bit ELF");
     u64 phoff = *(u64 *)(elf + 32); u16 phent = *(u16 *)(elf + 54), phnum = *(u16 *)(elf + 56);
-    u64 hi = 0;
+    u64 hi = 0, lo = ~0ull;
     for (int i = 0; i < phnum; i++) {
         u8 *ph = elf + phoff + (u64)i * phent;
         if (*(u32 *)ph != 1) continue;
@@ -96,10 +96,11 @@ STATUS EFIAPI efi_main(HANDLE img, SysTab *st) {
         for (u64 k = 0; k < fsz; k++) d[k] = elf[off + k];
         for (u64 k = fsz; k < msz; k++) d[k] = 0;
         if (pa + msz > hi) hi = pa + msz;
+        if (pa < lo) lo = pa;
     }
     /* the 64-bit entry address sits right after the multiboot header: "TKBOOT64" + address */
     u64 entry = 0;
-    for (u8 *p = (u8 *)0x100000; p < (u8 *)0x102000; p += 4)
+    for (u8 *p = (u8 *)lo; p < (u8 *)(lo + 0x2000); p += 4)
         if (p[0] == 'T' && p[1] == 'K' && p[2] == 'B' && p[3] == 'O' && p[4] == 'O' && p[5] == 'T' && p[6] == '6' && p[7] == '4') { entry = *(u64 *)(p + 8); break; }
     if (!entry) halt("kernel has no 64-bit entry");
     /* 4. memory size, framebuffer, leave UEFI, jump */

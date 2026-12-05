@@ -94,7 +94,7 @@ static int mm_range_ok(uint64_t a, uint64_t b) {     /* [a,b) is fully inside av
 }
 static void mm_limit_heap(void) {                   /* the heap grows up from heap_start: stop at the first reserved byte */
     if (!mm_nrgn) return;
-    mm_kernel_ok = mm_range_ok(0x100000, heap_start);
+    mm_kernel_ok = mm_range_ok((uint32_t)(uintptr_t)kernel_start, heap_start);
     uint32_t a = heap_start;
     while (a < KHEAP_END && mm_range_ok(a, (uint64_t)a + 4096)) a += 4096;
     if (a == heap_start) return;                     /* map makes no sense here: keep the old limit rather than no heap */
