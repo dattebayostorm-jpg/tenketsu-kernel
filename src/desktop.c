@@ -1398,6 +1398,7 @@ static void on_release(int x, int y) {
 #include "linux.c"
 #include "vfs.c"
 #include "usb.c"
+#include "nvme.c"
 #include "fat.c"
 #include "win32.c"
 /* ================================================================== terminal extras: files + open */
@@ -1405,6 +1406,7 @@ static int term_extra(char *line) {
     if (acct_cmd(line)) return 1;
     if (tasks_cmd(line)) return 1;
     if (usb_cmd(line)) return 1;
+    if (nvme_cmd(line)) return 1;
     if (fat_cmd(line)) return 1;
     if (vfs_cmd(line)) return 1;
     if (linux_cmd(line)) return 1;
@@ -1452,6 +1454,7 @@ static void desktop(void) {
     MW = FW; MH = FH;
     mouse_init();
     usb_init();                                       /* USB keyboard, mouse and pen drives */
+    nvme_init();                                      /* NVMe SSD, read-only */
     cpu_detect();
     WALLS[0] = (const uint32_t *)_binary_wall0_raw_start; BLURS[0] = (const uint32_t *)_binary_wall0b_raw_start;
     WALLS[1] = (const uint32_t *)_binary_wall1_raw_start; BLURS[1] = (const uint32_t *)_binary_wall1b_raw_start;
