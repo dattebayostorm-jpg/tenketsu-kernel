@@ -1485,7 +1485,10 @@ static void desktop(void) {
     dbg(mm_selftest() ? "memory manager self-test: PASS" : "memory manager self-test: FAIL"); dbgn("  free page frames: ", pmm_total - pmm_used);
     if (mm_nrgn) {
         dbgn("memory: firmware map regions ", (uint32_t)mm_nrgn); dbgn("memory: free RAM MB ", mm_usable_kb / 1024);
-        dbgn("memory: kernel heap limit MB ", kheap_end >> 20); dbg(mm_kernel_ok ? "memory: kernel in free RAM\n" : "memory: WARNING kernel overlaps reserved RAM\n");
+        dbgn("memory: kernel heap limit MB ", kheap_end >> 20); dbgn("memory: kernel ends at KB ", heap_start >> 10);
+        for (int i = 0; i < mm_nrgn; i++) if (mm_rgn[i].type != 1 && mm_rgn[i].base < heap_start && mm_rgn[i].base + mm_rgn[i].len > 0x100000) {
+            dbgn("memory: reserved region at KB ", (uint32_t)(mm_rgn[i].base >> 10)); dbgn("memory:   size KB ", (uint32_t)(mm_rgn[i].len >> 10)); dbgn("memory:   type ", mm_rgn[i].type);
+        } dbg(mm_kernel_ok ? "memory: kernel in free RAM\n" : "memory: WARNING kernel overlaps reserved RAM\n");
     } else dbg("memory: no firmware map, using the size guess\n");
     { int r = crypto_selftest(); dbg("Tenketsu crypto self-test: "); dbg(r == 31 ? "ALL PASS" : "FAIL"); dbgn("  mask=", (uint32_t)r); }
     outc = term_putc; clearfn = term_clear; out_width = TCOLS; extra_cmd = term_extra; tsh_key_hook = tsh_key;
