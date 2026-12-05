@@ -1017,7 +1017,7 @@ static void notify(const char *t, const char *x) {
     scpy(notif_title[0], t, 48); scpy(notif_text[0], x, 96); notif_t[0] = ticks; if (notif_n < 16) notif_n++;
     if (!dnd) { toast_t = ticks; fx_notify_sound(); }
 }
-static void net_off(void) { if (net_found && net_up) { outb((uint16_t)(nio + 0x37), 0); net_up = 0; net_log("network turned off", ""); } }
+static void net_off(void) { if (net_found && net_up) { net_card_off(); net_up = 0; net_log("network turned off", ""); } }
 static void lock_now(void) { locked = 1; unlocking = 0; launcher = 0; }
 static void acpi_poweroff(void); static void acpi_reset(void);
 static void do_restart(void) { acpi_reset(); uint8_t g = 0x02; while (g & 0x02) g = inb(0x64); outb(0x64, 0xFE); }

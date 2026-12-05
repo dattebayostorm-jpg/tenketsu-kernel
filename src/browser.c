@@ -159,7 +159,7 @@ static void b_fetch(const char *url0, int redirects) {
     if (*p == ':') { p++; port = 0; while (*p >= '0' && *p <= '9') port = port * 10 + (*p++ - '0'); }
     const char *path = *p ? p : "/";
     if (!net_up) { scpy(b_status, "connecting to the network...", 96); net_init(); }
-    if (!net_found) { b_msg_page("No network", "Tenketsu OS could not find a network card.\nIn a virtual machine, start it with an RTL8139 network card."); return; }
+    if (!net_found) { b_msg_page("No network", "Tenketsu OS could not find a network card.\nIn a virtual machine, start it with an RTL8139 or Intel e1000 network card."); return; }
     scpy(b_status, "looking up ", 96); scat(b_status, b_host);
     uint32_t ip = dns_resolve(b_host);
     if (!ip) { b_msg_page("Can't find that site", "The name could not be found (DNS).\nCheck the address and try again."); return; }

@@ -154,7 +154,7 @@ static void security_draw(int x, int y, int w, int h) {
 static void security_mouse(int lx, int ly, int kind, int w) {
     if (kind != 1 || !net_found) return;
     if (inr(lx, ly, w - 150, 96 + 52 + 9, 126, 26)) {
-        if (net_up) { outb((uint16_t)(nio + 0x37), 0); net_up = 0; net_log("network turned off by you", ""); }
+        if (net_up) { net_card_off(); net_up = 0; net_log("network turned off by you", ""); }
         else net_init();
     }
 }

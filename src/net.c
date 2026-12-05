@@ -51,8 +51,99 @@ static int rtl_init(void) {
     }
     return 0;
 }
+/* ------------------------------------------------------------------ Intel Ethernet (e1000 / e1000e) driver - from scratch
+   Intel's gigabit cards share one register layout: memory-mapped registers, a ring of receive descriptors and a
+   ring of transmit descriptors in RAM that the card reads and writes by DMA. Polled, like the RTL8139 path.
+   Tested in QEMU on the 82540EM (e1000) and 82574L (e1000e). Newer laptop chips (I219) also need PHY wake-up steps. */
+static int net_card;                       /* 1 = RTL8139, 2 = Intel e1000 */
+static const char *net_card_name = "none";
+static volatile uint8_t *e1k;
+typedef struct { uint64_t addr; uint16_t len, csum; uint8_t status, err; uint16_t special; } E1kRx;
+typedef struct { uint64_t addr; uint16_t len; uint8_t cso, cmd, status, css; uint16_t special; } E1kTx;
+#define E1K_NRX 32
+#define E1K_NTX 8
+static E1kRx e1k_rx[E1K_NRX] __attribute__((aligned(128)));
+static E1kTx e1k_tx[E1K_NTX] __attribute__((aligned(128)));
+static uint8_t e1k_rxb[E1K_NRX][2048] __attribute__((aligned(16)));
+static uint8_t e1k_txb[E1K_NTX][1600] __attribute__((aligned(16)));
+static int e1k_rxi, e1k_txi;
+static uint32_t e1k_r(int o) { return *(volatile uint32_t *)(e1k + o); }
+static void e1k_w(int o, uint32_t v) { *(volatile uint32_t *)(e1k + o) = v; }
+static int e1k_known(uint32_t did) {
+    static const uint16_t ids[] = { 0x100E, 0x100F, 0x1004, 0x100C, 0x1015, 0x1019, 0x101E, 0x1026, 0x1076, 0x107C, 0x10D3, 0x10F6, 0x150C,
+        0x1502, 0x1503, 0x153A, 0x153B, 0x155A, 0x1559, 0x15A0, 0x15A1, 0x15A2, 0x15A3, 0x156F, 0x1570, 0x15B7, 0x15B8, 0x15B9, 0x15BB, 0x15BC,
+        0x15BD, 0x15BE, 0x15D6, 0x15D7, 0x15D8, 0x15E3, 0x0D4C, 0x0D4D, 0x0D4E, 0x0D4F, 0x0D53, 0x0D55, 0x15FA, 0x15FB, 0x15FC, 0x15F9, 0x1A1C, 0x1A1D, 0x1A1E, 0x1A1F, 0 };
+    for (int i = 0; ids[i]; i++) if (ids[i] == did) return 1;
+    return 0;
+}
+static int e1k_init(void) {
+    uint64_t bar = 0;
+    for (int bus = 0; bus < 8 && !bar; bus++) for (int dev = 0; dev < 32 && !bar; dev++) {
+        uint32_t id = pci_read(bus, dev, 0, 0);
+        if ((id & 0xFFFF) != 0x8086 || !e1k_known(id >> 16)) continue;
+        uint32_t b0 = pci_read(bus, dev, 0, 0x10);
+        if (b0 & 1) continue;                                            /* we need the memory BAR */
+        bar = b0 & ~0xFull; if ((b0 & 6) == 4) bar |= (uint64_t)pci_read(bus, dev, 0, 0x14) << 32;
+        pci_write(bus, dev, 0, 0x04, pci_read(bus, dev, 0, 0x04) | 0x6);   /* memory space + bus mastering (DMA) */
+    }
+    if (!bar || bar >= 0x100000000ull) return 0;
+    e1k = (volatile uint8_t *)(uintptr_t)bar;
+    e1k_w(0x00D8, 0xFFFFFFFF);                                           /* mask all interrupts: we poll */
+    e1k_w(0x0000, e1k_r(0x0000) | (1u << 26));                           /* reset */
+    for (uint32_t t0 = ticks; (e1k_r(0x0000) & (1u << 26)) && ticks - t0 < 50;) __asm__ volatile("pause");
+    for (uint32_t t0 = ticks; ticks - t0 < 2;) __asm__ volatile("pause");
+    e1k_w(0x00D8, 0xFFFFFFFF); (void)e1k_r(0x00C0);
+    e1k_w(0x0000, (e1k_r(0x0000) | (1u << 6) | (1u << 5)) & ~((1u << 3) | (1u << 31) | (1u << 7)));   /* link up, auto speed */
+    uint32_t ral = e1k_r(0x5400), rah = e1k_r(0x5404);
+    if (!(rah & (1u << 31))) {                                           /* no address loaded: read it from the EEPROM */
+        uint16_t w[3];
+        for (int i = 0; i < 3; i++) {
+            e1k_w(0x0014, 1u | ((uint32_t)i << 8)); uint32_t v = 0;
+            for (uint32_t t0 = ticks; !((v = e1k_r(0x0014)) & (1u << 4)) && ticks - t0 < 10;) ;
+            w[i] = (uint16_t)(v >> 16);
+        }
+        ral = w[0] | ((uint32_t)w[1] << 16); rah = w[2] | (1u << 31);
+        e1k_w(0x5400, ral); e1k_w(0x5404, rah);
+    }
+    for (int i = 0; i < 4; i++) mac[i] = (uint8_t)(ral >> (i * 8));
+    mac[4] = (uint8_t)rah; mac[5] = (uint8_t)(rah >> 8);
+    for (int i = 0; i < 128; i++) e1k_w(0x5200 + i * 4, 0);              /* clear the multicast table */
+    for (int i = 0; i < E1K_NRX; i++) { e1k_rx[i].addr = (uint64_t)(uintptr_t)e1k_rxb[i]; e1k_rx[i].status = 0; }
+    e1k_w(0x2800, (uint32_t)(uintptr_t)e1k_rx); e1k_w(0x2804, 0); e1k_w(0x2808, sizeof(e1k_rx));
+    e1k_w(0x2810, 0); e1k_w(0x2818, E1K_NRX - 1); e1k_rxi = 0;
+    e1k_w(0x0100, (1u << 1) | (1u << 4) | (1u << 15) | (1u << 26));     /* receive on: multicast, broadcast, 2 KB buffers, strip CRC */
+    for (int i = 0; i < E1K_NTX; i++) { e1k_tx[i].addr = 0; e1k_tx[i].cmd = 0; e1k_tx[i].status = 1; }
+    e1k_w(0x3800, (uint32_t)(uintptr_t)e1k_tx); e1k_w(0x3804, 0); e1k_w(0x3808, sizeof(e1k_tx));
+    e1k_w(0x3810, 0); e1k_w(0x3818, 0); e1k_txi = 0;
+    e1k_w(0x0400, (1u << 1) | (1u << 3) | (0x0Fu << 4) | (0x40u << 12)); /* transmit on, pad short frames */
+    e1k_w(0x0410, 0x0060200A);
+    net_card = 2; net_card_name = "Intel gigabit (e1000)";
+    return 1;
+}
+static void e1k_send(const uint8_t *f, int n) {
+    E1kTx *d = &e1k_tx[e1k_txi];
+    for (uint32_t t0 = ticks; !(d->status & 1) && ticks - t0 < 20;) __asm__ volatile("pause");   /* wait: slot free */
+    d->addr = (uint64_t)(uintptr_t)f; d->len = (uint16_t)n; d->cso = 0; d->css = 0; d->special = 0; d->status = 0;
+    d->cmd = 1 | 2 | 8;                                                  /* end of packet, insert CRC, report status */
+    e1k_txi = (e1k_txi + 1) % E1K_NTX;
+    __asm__ volatile("" ::: "memory");
+    e1k_w(0x3818, (uint32_t)e1k_txi);
+}
+static void net_card_off(void) {
+    if (net_card == 2) { e1k_w(0x0100, 0); e1k_w(0x0400, 0); }
+    else outb((uint16_t)(nio + 0x37), 0);
+}
 static void eth_send(const uint8_t *dst, uint32_t type, const uint8_t *data, int len) {
     if (!net_found || len > 1500) return;
+    if (net_card == 2) {
+        E1kTx *d = &e1k_tx[e1k_txi];
+        for (uint32_t t0 = ticks; !(d->status & 1) && ticks - t0 < 20;) __asm__ volatile("pause");   /* slot (and its buffer) free */
+        uint8_t *f = e1k_txb[e1k_txi];
+        kmemcpy(f, dst, 6); kmemcpy(f + 6, mac, 6); put16(f + 12, type); kmemcpy(f + 14, data, (uint32_t)len);
+        int n = len + 14; while (n < 60) f[n++] = 0;
+        e1k_send(f, n); net_tx++;
+        return;
+    }
     uint8_t *f = txb[txi];
     for (int t = 0; t < 200000; t++) { uint32_t s = inl((uint16_t)(nio + 0x10 + txi * 4)); if (s & (1 << 13)) break; }   /* wait: slot free */
     kmemcpy(f, dst, 6); kmemcpy(f + 6, mac, 6); put16(f + 12, type); kmemcpy(f + 14, data, (uint32_t)len);
@@ -204,8 +295,28 @@ static void ip_recv(const uint8_t *p, int len) {
         if (dport == 68) dhcp_recv(d + 8, ul); else if (dport == 5353 || dport == 53000) dns_recv(d + 8, ul);
     } else if (proto == 6 && dl >= 20) tcp_recv(src, d, dl);
 }
+static void net_frame(const uint8_t *f, int fl) {
+    net_rx++;
+    uint32_t type = get16(f + 12);
+    if (type == 0x0806 && fl >= 42) {
+        const uint8_t *a = f + 14; uint32_t sip = get32(a + 14), tip = get32(a + 24);
+        arp_learn(sip, a + 8);
+        if (get16(a + 6) == 1 && myip && tip == myip) arp_send(2, a + 8, sip);
+    } else if (type == 0x0800) ip_recv(f + 14, fl - 14);
+}
 static void net_poll(void) {
     if (!net_found) return;
+    if (net_card == 2) {
+        for (int guard = 0; guard < 64; guard++) {
+            E1kRx *d = &e1k_rx[e1k_rxi];
+            if (!(d->status & 1)) break;                              /* descriptor done? */
+            if ((d->status & 2) && !d->err && d->len >= 14) net_frame(e1k_rxb[e1k_rxi], d->len);
+            d->status = 0;
+            e1k_w(0x2818, (uint32_t)e1k_rxi);                         /* give it back to the card */
+            e1k_rxi = (e1k_rxi + 1) % E1K_NRX;
+        }
+        return;
+    }
     for (int guard = 0; guard < 64; guard++) {
         if (inb((uint16_t)(nio + 0x37)) & 1) break;                  /* receive buffer empty */
         uint8_t *h = rxbuf + rxoff;
@@ -213,13 +324,7 @@ static void net_poll(void) {
         if (!(status & 1) || len < 18 || len > 1600) {               /* bad frame: resync the ring */
             outb((uint16_t)(nio + 0x37), 0x04); outb((uint16_t)(nio + 0x37), 0x0C); outl((uint16_t)(nio + 0x44), 0xF | (1 << 7) | (2 << 11)); rxoff = 0; outw((uint16_t)(nio + 0x38), (uint16_t)(0 - 16)); break;
         }
-        uint8_t *f = h + 4; int fl = (int)len - 4; net_rx++;
-        uint32_t type = get16(f + 12);
-        if (type == 0x0806 && fl >= 42) {
-            const uint8_t *a = f + 14; uint32_t sip = get32(a + 14), tip = get32(a + 24);
-            arp_learn(sip, a + 8);
-            if (get16(a + 6) == 1 && myip && tip == myip) arp_send(2, a + 8, sip);
-        } else if (type == 0x0800) ip_recv(f + 14, fl - 14);
+        net_frame(h + 4, (int)len - 4);
         rxoff = (rxoff + len + 4 + 3) & ~3u; rxoff %= RXSZ;
         outw((uint16_t)(nio + 0x38), (uint16_t)(rxoff - 16));
         outw((uint16_t)(nio + 0x3E), inw((uint16_t)(nio + 0x3E)));
@@ -237,7 +342,8 @@ static void net_log(const char *a, const char *b) {
 
 /* ------------------------------------------------------------------ high level */
 static void net_init(void) {
-    net_found = rtl_init();
+    net_found = rtl_init(); if (net_found) { net_card = 1; net_card_name = "Realtek RTL8139"; }
+    if (!net_found) net_found = e1k_init();
     if (!net_found) { scpy(net_err, "no network card found", 64); return; }
     myip = 0; dhcp_xid = 0x7E000000u ^ (ticks * 2654435761u); dhcp_state = 1;
     for (int tries = 0; tries < 3 && dhcp_state != 3; tries++) {
@@ -248,7 +354,7 @@ static void net_init(void) {
     if (dhcp_state != 3) { myip = 0x0A00020F; gwip = 0x0A000202; dnsip = 0x0A000203; }   /* QEMU defaults */
     if (!gwip) gwip = 0x0A000202; if (!dnsip) dnsip = 0x0A000203;
     net_up = 1;
-    { char b[24]; ip_str(myip, b); net_log("network on, address ", b); }
+    { char b[24]; ip_str(myip, b); net_log("network on, address ", b); dbg("net: card "); dbg(net_card_name); dbg(", address "); dbg(b); dbg(dhcp_state == 3 ? " (from DHCP)\n" : " (fallback)\n"); }
 }
 static uint32_t parse_ip(const char *s) {
     uint32_t ip = 0; for (int k = 0; k < 4; k++) { int v = 0, n = 0; while (*s >= '0' && *s <= '9') { v = v * 10 + (*s++ - '0'); n++; } if (!n || v > 255) return 0; ip = (ip << 8) | (uint32_t)v; if (k < 3) { if (*s != '.') return 0; s++; } } return *s ? 0 : ip;
