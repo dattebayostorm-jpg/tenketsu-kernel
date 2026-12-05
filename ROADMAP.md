@@ -57,6 +57,7 @@ build on every change (our CI already does this - keep growing it).
 ## Milestone 2 - Boots on a real laptop (Alienware first)
 - [x] Tenketsu Boot: our own UEFI bootloader (no GRUB): GOP screen, loads the kernel ELF, memory map, 64-bit hand-off - tested through OVMF firmware
 - [x] Native resolution: Tenketsu Boot picks the screen's own shape up to 1920x1200 (tested 1920x1200 on OVMF); kernel heap 128 MB
+- [x] Firmware memory map: the heap and page allocator use only RAM the firmware marks free (GRUB + Tenketsu Boot); kernel moved to 32 MB, clear of UEFI-reserved low memory (found by CI under OVMF); `memmap` command
 - [~] ACPI: tables (RSDT/XSDT, FADT, MADT CPU count), real power off (_S5), reset register - done; battery %, lid, sleep need an AML interpreter (next)
 - [x] USB 3 (xHCI) -> USB keyboard, mouse, storage (own driver: rings, enumeration, HID boot, bulk-only SCSI; FAT32 on pen drives)
 - [x] NVMe SSD, read-only: admin + I/O queues, Identify, Read, GPT/MBR partitions (tested: Windows-style GPT SSD left byte-for-byte unchanged)
