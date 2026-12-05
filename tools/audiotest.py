@@ -43,15 +43,16 @@ try:
     print("WAV: rate", rate, "frames", n, "loud samples", len(loud))
     if loud:
         seg = left[loud[0]:loud[-1]]
-        def pitch(a):
-            c = sum(1 for k in range(1, len(a)) if a[k - 1] < 0 <= a[k]); return c / (len(a) / rate)
-        n3 = len(seg) // 3
-        print('samples (first tone, every sample):', list(seg[2000:2240]))
-        print('samples (second tone):', list(seg[-6000:-5760]))
+        W = 4410                                         # 0.1 s windows: pitch timeline
+        tl = []
+        for k in range(0, len(seg) - W, W):
+            a = seg[k:k + W]; up = [m for m in range(1, W) if a[m - 1] < 0 <= a[m]]
+            tl.append(round(44100 * (len(up) - 1) / (up[-1] - up[0])) if len(up) > 2 else 0)
+        print("pitch every 0.1 s:", tl)
+        near = lambda f: sum(1 for x in tl if abs(x - f) <= f * 0.03)
+        print("windows at 440 Hz: %d, at 880 Hz: %d" % (near(440), near(880)))
+        print("HD Audio tone OK:", near(440) >= 3 and near(880) >= 3)
         import shutil; shutil.copy('/tmp/tk.wav', 'shots/tk.wav')
-        p1, p2 = pitch(seg[:n3]), pitch(seg[-n3:])
-        print("first tone %.0f Hz, second tone %.0f Hz, ratio %.2f (wanted 2.00 - clock drift in CI cancels out)" % (p1, p2, p2 / p1 if p1 else 0))
-        print("HD Audio tone OK:", p1 > 0 and abs(p2 / p1 - 2.0) < 0.1)
     else:
         print("HD Audio tone OK: False (silence)")
 except Exception as e:
