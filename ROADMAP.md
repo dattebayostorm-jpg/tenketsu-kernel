@@ -56,11 +56,11 @@ build on every change (our CI already does this - keep growing it).
 
 ## Milestone 2 - Boots on a real laptop (Alienware first)
 - [x] Tenketsu Boot: our own UEFI bootloader (no GRUB): GOP screen, loads the kernel ELF, memory map, 64-bit hand-off - tested through OVMF firmware
-- [ ] UEFI native-resolution screen
+- [x] Native resolution: Tenketsu Boot picks the screen's own shape up to 1920x1200 (tested 1920x1200 on OVMF); kernel heap 128 MB
 - [~] ACPI: tables (RSDT/XSDT, FADT, MADT CPU count), real power off (_S5), reset register - done; battery %, lid, sleep need an AML interpreter (next)
 - [x] USB 3 (xHCI) -> USB keyboard, mouse, storage (own driver: rings, enumeration, HID boot, bulk-only SCSI; FAT32 on pen drives)
 - [x] NVMe SSD, read-only: admin + I/O queues, Identify, Read, GPT/MBR partitions (tested: Windows-style GPT SSD left byte-for-byte unchanged)
-- [ ] Intel audio: speakers + microphone
+- [~] Intel HD Audio: speakers done (CORB/RIRB, codec path to speaker/headphones/line out, 48 kHz DMA stream; all app beeps use it; CI measures 440/880 Hz in the recording); microphone next
 - [ ] I2C touchpad
 - [~] Wired Ethernet: Intel e1000/e1000e done (DHCP + DNS tested); Realtek RTL8111/8125 (common in laptops) next
 - [x] Safety guard: never format a disk that has partitions or data (tested with a disk that has an MBR)
