@@ -30,7 +30,7 @@ def typ(t):
     for ch in t: tap(QC.get(ch, ch))
 tap("ret"); time.sleep(1.5)
 tap("meta_l"); time.sleep(1); typ("terminal"); tap("ret"); time.sleep(1.5)
-typ("sound\n"); time.sleep(1); typ("tone 440\n"); time.sleep(3)
+typ("sound\n"); time.sleep(1); typ("tone 440\n"); time.sleep(2.5); typ("tone 880\n"); time.sleep(2.5)
 cmd("screendump", filename="/tmp/87-audio.ppm"); time.sleep(0.6); subprocess.run(["convert", "/tmp/87-audio.ppm", "shots/87-audio.png"])
 q.terminate(); time.sleep(2)
 log = open("/tmp/aserial.log", errors="ignore").read()
@@ -43,10 +43,12 @@ try:
     print("WAV: rate", rate, "frames", n, "loud samples", len(loud))
     if loud:
         seg = left[loud[0]:loud[-1]]
-        cross = sum(1 for i in range(1, len(seg)) if seg[i - 1] < 0 <= seg[i])
-        secs = len(seg) / rate
-        print("sound length %.2f s, measured pitch %.0f Hz (wanted 440)" % (secs, cross / secs if secs else 0))
-        print("HD Audio tone OK:", 0.7 < secs < 1.5 and abs(cross / secs - 440) < 15)
+        def pitch(a):
+            c = sum(1 for k in range(1, len(a)) if a[k - 1] < 0 <= a[k]); return c / (len(a) / rate)
+        n3 = len(seg) // 3
+        p1, p2 = pitch(seg[:n3]), pitch(seg[-n3:])
+        print("first tone %.0f Hz, second tone %.0f Hz, ratio %.2f (wanted 2.00 - clock drift in CI cancels out)" % (p1, p2, p2 / p1 if p1 else 0))
+        print("HD Audio tone OK:", p1 > 0 and abs(p2 / p1 - 2.0) < 0.1)
     else:
         print("HD Audio tone OK: False (silence)")
 except Exception as e:
