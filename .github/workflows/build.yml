@@ -31,6 +31,9 @@ jobs:
         run: python3 tools/mictest.py tenketsu-kernel.iso || true
       - name: Tenketsu Boot (own UEFI bootloader) test
         run: make esp && python3 tools/uefitest.py || true
+      - name: USB stick package for real laptops (Tenketsu Boot + kernel)
+        if: always()
+        run: if [ -f build/BOOTX64.EFI ] && [ -f build/kernel.elf ]; then rm -rf usb; mkdir -p usb/EFI/BOOT usb/tenketsu; cp build/BOOTX64.EFI usb/EFI/BOOT/; cp build/kernel.elf usb/tenketsu/; cp REAL-LAPTOP.md usb/; mkdir -p shots; (cd usb && zip -qr ../shots/tenketsu-usb.zip .); ls -la shots/tenketsu-usb.zip; fi
       - name: Memory map (GRUB and Tenketsu Boot)
         if: always()
         run: echo GRUB; grep -a -e '^memory' -e 'WARNING the kernel' /tmp/serial.log || true; echo TKBOOT; grep -a -e '^memory' -e 'WARNING the kernel' /tmp/bserial.log || true
