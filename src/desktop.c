@@ -1402,6 +1402,7 @@ static void on_release(int x, int y) {
 #include "vfs.c"
 #include "usb.c"
 #include "nvme.c"
+#include "ahci.c"
 #include "acpi.c"
 #include "hda.c"
 #include "hdamic.c"
@@ -1413,6 +1414,7 @@ static int term_extra(char *line) {
     if (tasks_cmd(line)) return 1;
     if (usb_cmd(line)) return 1;
     if (nvme_cmd(line)) return 1;
+    if (sata_cmd(line)) return 1;
     if (mm_cmd(line)) return 1;
     if (acpi_cmd(line)) return 1;
     if (hda_cmd_term(line)) return 1;
@@ -1465,6 +1467,7 @@ static void desktop(void) {
     mouse_init();
     usb_init();                                       /* USB keyboard, mouse and pen drives */
     nvme_init();                                      /* NVMe SSD, read-only */
+    ahci_init();                                      /* SATA disks, read-only */
     acpi_init();                                      /* ACPI: tables, power off, restart, CPU cores */
     hda_init();                                       /* HD Audio: real speakers */
     hda_mic_init();                                   /* ... and the microphone */

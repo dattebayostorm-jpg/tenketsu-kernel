@@ -12,7 +12,7 @@ src/assets.h build/wall0.raw build/wall0b.raw build/wall1.raw build/wall1b.raw b
 	@mkdir -p build; python3 tools/assets.py src/assets.h build
 build/wall%.o: build/wall%.raw
 	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 wall$*.raw wall$*.o
-build/kernel.o: src/kernel.c src/desktop.c src/apps2.c src/apps3.c src/net.c src/crypto.c src/tls.c src/disk.c src/js.c src/tsh.c src/linux.c src/browser.c src/apps4.c src/apps5.c src/apps6.c src/extra.c src/apps7.c src/apps8.c src/apps9.c src/extA.c src/extB.c src/extC.c src/extD.c src/ui_fx.c src/shell_ui.c src/shell_ui2.c src/extE.c src/extF.c src/win32.c src/usb.c src/nvme.c src/acpi.c src/hda.c src/hdamic.c src/fat.c src/vfs.c src/assets.h
+build/kernel.o: src/kernel.c src/desktop.c src/apps2.c src/apps3.c src/net.c src/crypto.c src/tls.c src/disk.c src/js.c src/tsh.c src/linux.c src/browser.c src/apps4.c src/apps5.c src/apps6.c src/extra.c src/apps7.c src/apps8.c src/apps9.c src/extA.c src/extB.c src/extC.c src/extD.c src/ui_fx.c src/shell_ui.c src/shell_ui2.c src/extE.c src/extF.c src/win32.c src/usb.c src/nvme.c src/ahci.c src/acpi.c src/hda.c src/hdamic.c src/fat.c src/vfs.c src/assets.h
 	@mkdir -p build; gcc $(CFLAGS) -c $< -o $@
 build/linux/%: tools/linux/%.c
 	@mkdir -p build/linux; gcc -m32 -static -nostdlib -fno-pie -no-pie -fno-stack-protector -fno-builtin -O2 -Wl,--build-id=none -o $@ $<

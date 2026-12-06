@@ -25,6 +25,8 @@ jobs:
         run: python3 tools/nettest.py tenketsu-kernel.iso || true
       - name: HD Audio test (records the sound to a WAV)
         run: python3 tools/audiotest.py tenketsu-kernel.iso || true
+      - name: SATA disk test (AHCI, read-only)
+        run: python3 tools/satatest.py tenketsu-kernel.iso || true
       - name: Microphone test (HD Audio input stream)
         run: python3 tools/mictest.py tenketsu-kernel.iso || true
       - name: Tenketsu Boot (own UEFI bootloader) test
