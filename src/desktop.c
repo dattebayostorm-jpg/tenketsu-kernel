@@ -1404,6 +1404,7 @@ static void on_release(int x, int y) {
 #include "nvme.c"
 #include "acpi.c"
 #include "hda.c"
+#include "hdamic.c"
 #include "fat.c"
 #include "win32.c"
 /* ================================================================== terminal extras: files + open */
@@ -1415,6 +1416,7 @@ static int term_extra(char *line) {
     if (mm_cmd(line)) return 1;
     if (acpi_cmd(line)) return 1;
     if (hda_cmd_term(line)) return 1;
+    if (hda_mic_term(line)) return 1;
     if (fat_cmd(line)) return 1;
     if (vfs_cmd(line)) return 1;
     if (linux_cmd(line)) return 1;
@@ -1465,6 +1467,7 @@ static void desktop(void) {
     nvme_init();                                      /* NVMe SSD, read-only */
     acpi_init();                                      /* ACPI: tables, power off, restart, CPU cores */
     hda_init();                                       /* HD Audio: real speakers */
+    hda_mic_init();                                   /* ... and the microphone */
     cpu_detect();
     WALLS[0] = (const uint32_t *)_binary_wall0_raw_start; BLURS[0] = (const uint32_t *)_binary_wall0b_raw_start;
     WALLS[1] = (const uint32_t *)_binary_wall1_raw_start; BLURS[1] = (const uint32_t *)_binary_wall1b_raw_start;

@@ -6,7 +6,7 @@
  *    digital-to-analog converter to the speaker pin (or headphones / line out), unmuting every amp on it
  *  - plays 48 kHz 16-bit stereo through an output stream: a buffer in RAM the controller reads by DMA
  * Every app that used the old PC speaker (beep_on/beep_off) now plays through this when it is present.
- * Microphone (input streams) is the next step.
+ * Microphone input lives in hdamic.c.
  */
 static volatile uint8_t *hd; static int hda_ok, hda_codec = -1, hda_dac, hda_pin, hda_playing, hda_osd;
 static uint32_t *hda_corb; static uint64_t *hda_rirb; static int hda_rirb_rp;
@@ -197,6 +197,6 @@ static int hda_cmd_term(char *line) {
     }
     puts("  HD Audio: codec "); putu(hda_vendor >> 16); puts(":"); putu(hda_vendor & 0xFFFF); puts("   "); puts(hda_path); putc(10);
     puts("  48 kHz 16-bit stereo, tones played: "); putu(hda_tones); puts(". Try: tone 440, sound test"); putc(10);
-    puts("  microphone: next step"); putc(10);
+    puts("  microphone: type mic, record, playback"); putc(10);
     return 1;
 }
