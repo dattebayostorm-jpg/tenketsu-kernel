@@ -1404,6 +1404,7 @@ static void on_release(int x, int y) {
 #include "nvme.c"
 #include "ahci.c"
 #include "acpi.c"
+#include "smp.c"
 #include "hda.c"
 #include "hdamic.c"
 #include "fat.c"
@@ -1417,6 +1418,7 @@ static int term_extra(char *line) {
     if (sata_cmd(line)) return 1;
     if (mm_cmd(line)) return 1;
     if (acpi_cmd(line)) return 1;
+    if (smp_cmd(line)) return 1;
     if (hda_cmd_term(line)) return 1;
     if (hda_mic_term(line)) return 1;
     if (fat_cmd(line)) return 1;
@@ -1469,6 +1471,7 @@ static void desktop(void) {
     nvme_init();                                      /* NVMe SSD, read-only */
     ahci_init();                                      /* SATA disks, read-only */
     acpi_init();                                      /* ACPI: tables, power off, restart, CPU cores */
+    smp_init();                                       /* wake the other CPU cores */
     hda_init();                                       /* HD Audio: real speakers */
     hda_mic_init();                                   /* ... and the microphone */
     cpu_detect();

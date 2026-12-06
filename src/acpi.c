@@ -10,6 +10,7 @@
  * Battery %, lid and sleep need an AML bytecode interpreter - that is the next ACPI step, not done yet.
  */
 static uint64_t acpi_rsdp_hint;                     /* set by kmain when Tenketsu Boot passed the RSDP */
+static uint8_t acpi_apic_id[64]; static int acpi_napic;          /* enabled CPU cores (local APIC ids), for smp.c */
 static int acpi_ok, acpi_rev, acpi_ncpu, acpi_nioapic, acpi_ntab, acpi_s5_ok;
 static uint32_t acpi_pm1a, acpi_pm1b, acpi_smi; static uint8_t acpi_en;
 static uint16_t acpi_slp_a, acpi_slp_b;
@@ -68,6 +69,7 @@ static void acpi_table(const uint8_t *t) {
         for (uint32_t o = 44; o + 2 <= len;) {
             uint8_t ty = t[o], el = t[o + 1]; if (el < 2) break;
             if (ty == 0 && (rd32(t + o + 4) & 3)) acpi_ncpu++;                    /* local APIC: enabled or can be */
+            if (ty == 0 && (rd32(t + o + 4) & 1) && acpi_napic < 64) acpi_apic_id[acpi_napic++] = t[o + 3];
             if (ty == 9 && (rd32(t + o + 8) & 3)) acpi_ncpu++;                    /* x2APIC */
             if (ty == 1) acpi_nioapic++;
             o += el;
