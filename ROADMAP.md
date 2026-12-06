@@ -47,11 +47,11 @@ What makes an OS trustworthy is mostly invisible: stable interfaces that never b
 never lost (journaling, crash-safe saves), updates that can be rolled back, and a testing machine that runs every
 build on every change (our CI already does this - keep growing it).
 
-## Milestone 1 - Solid core  (DONE 4 Dec 2026, except threads inside one program)
+## Milestone 1 - Solid core  (DONE 6 Dec 2026)
 - [x] Switch to 64-bit (x86-64) - long mode, 32-bit Linux + Windows programs in compatibility mode
 - [x] Paging: each program gets its own protected memory (kernel-only pages, demand-paged heap/stack, pages freed on exit, poke test)
 - [x] Real memory manager: kernel heap with free + physical page frame allocator (self-test at boot)
-- [x] Multitasking: programs are pre-empted tasks (own kernel stack + address space), desktop stays live, sleep without CPU, background (&), tasks/kill/Ctrl+C; threads inside one program: not yet
+- [x] Multitasking: programs are pre-empted tasks (own kernel stack + address space), desktop stays live, sleep without CPU, background (&), tasks/kill/Ctrl+C; threads inside one program (clone, futex, TLS, own FPU/SSE state per task; CI: 4 threads, exact count)
 - [x] File system: TKFS2 on disk - folders, files up to 4 GB, inode table, block bitmap, cache; /home mirrors the apps; cd/pwd/mkdir/tree/cp/mv/df; FAT32 reader at /usb (long names, folders, copy into TKFS2), read-only
 
 ## Milestone 2 - Boots on a real laptop (Alienware first)
@@ -61,15 +61,19 @@ build on every change (our CI already does this - keep growing it).
 - [~] ACPI: tables (RSDT/XSDT, FADT, MADT CPU count), real power off (_S5), reset register - done; battery %, lid, sleep need an AML interpreter (next)
 - [x] USB 3 (xHCI) -> USB keyboard, mouse, storage (own driver: rings, enumeration, HID boot, bulk-only SCSI; FAT32 on pen drives)
 - [x] NVMe SSD, read-only: admin + I/O queues, Identify, Read, GPT/MBR partitions (tested: Windows-style GPT SSD left byte-for-byte unchanged)
-- [~] Intel HD Audio: speakers done (CORB/RIRB, codec path to speaker/headphones/line out, 48 kHz DMA stream; all app beeps use it; CI measures 440/880 Hz in the recording); microphone next
+- [~] Intel HD Audio: speakers done (CORB/RIRB, codec path to speaker/headphones/line out, 48 kHz DMA stream; all app beeps use it; CI measures 440/880 Hz in the recording); microphone recording + playback (input stream DMA, CI: 2 s captured)
+- [x] SATA SSDs/HDDs (AHCI), read-only: IDENTIFY, READ DMA EXT, GPT/MBR partitions (CI: disk left unchanged)
+- [~] All CPU cores: every core is woken (ACPI MADT, INIT/SIPI, 16->64-bit start-up code; CI: 4 of 4 online); programs on many cores next
+- [x] USB stick package (tenketsu-usb.zip) + REAL-LAPTOP.md safety guide for the first real boot
 - [ ] I2C touchpad
 - [~] Wired Ethernet: Intel e1000/e1000e done (DHCP + DNS tested); Realtek RTL8111/8125 (common in laptops) next
 - [x] Safety guard: never format a disk that has partitions or data (tested with a disk that has an MBR)
 
 ## Milestone 3 - Runs real software
-- [ ] Many more Linux system calls -> BusyBox and static Linux programs
+- [x] Run program files from the disk or a USB stick (`/usb/app args`, `./app`, `exec`): Linux ELF and Windows .exe
+- [~] Linux: ~100 system calls; normal glibc C programs built with `gcc -m32 -static` work (printf with floats, malloc/mmap, files, folders, opendir, time, pthreads + TLS; CI: 22/22 checks). Next: keyboard input for programs, fork/exec, pipes, sockets, signals -> BusyBox
 - [~] Windows: console programs done; next GUI windows (user32/gdi32), then SDL2 for 2D games
-- [ ] Tenketsu SDK (our own C library + headers) so anyone can write apps
+- [x] Tenketsu SDK 0.1: `sdk/` with tenketsu.h (text, files, time, memory, threads), examples, Makefile, README; tenketsu-sdk.zip in the release (CI runs the examples from a USB disk). Next: SDK windows/graphics
 - [ ] Package format + App Store installs that survive restart
 
 ## Milestone 4 - Safe enough to trust
