@@ -1408,7 +1408,9 @@ static void on_release(int x, int y) {
 #include "hda.c"
 #include "hdamic.c"
 #include "fat.c"
+#include "linuxfs.c"
 #include "win32.c"
+#include "runfile.c"
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
     if (acct_cmd(line)) return 1;
@@ -1423,6 +1425,7 @@ static int term_extra(char *line) {
     if (hda_mic_term(line)) return 1;
     if (fat_cmd(line)) return 1;
     if (vfs_cmd(line)) return 1;
+    if (run_file_cmd(line)) return 1;
     if (linux_cmd(line)) return 1;
     if (win_cmd(line)) return 1;
     if (tsh_extra(line)) return 1;

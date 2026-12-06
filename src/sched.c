@@ -17,8 +17,18 @@ typedef struct {
     uint16_t fs; uint32_t wake, t0, brk0, brk, cpu_ticks;
     int owner;                                       /* slot whose address space this task runs in (itself, or its process for a thread) */
     uint32_t clear_tid;                              /* Linux CLONE_CHILD_CLEARTID / set_tid_address: zeroed when the thread exits */
+    uint32_t tls_base; uint16_t gs;                  /* Linux thread-local storage: GDT slot 8 (selector 0x43) gets this base */
+    uint32_t mmap_top;                               /* Linux mmap: next free address in the program's mmap area */
 } Task;
 static Task T[NTASK];
+/* FPU / SSE registers: every task has its own copy (fxsave/fxrstor on each switch), so programs using floating
+   point or SSE (glibc's memcpy, printf("%f")) never see another program's values */
+static uint8_t fpu_area[NTASK][512] __attribute__((aligned(16)));
+static void fpu_reset(int i) {
+    for (int k = 0; k < 512; k++) fpu_area[i][k] = 0;
+    fpu_area[i][0] = 0x7F; fpu_area[i][1] = 0x03;                       /* FCW 0x037F: the state after fninit */
+    fpu_area[i][24] = 0x80; fpu_area[i][25] = 0x1F;                     /* MXCSR 0x1F80: SSE exceptions masked */
+}
 static int next_pid = 100;
 static uint32_t ctx_switches;
 static uint32_t slice_t0;                            /* when the running program got the CPU */
@@ -40,7 +50,8 @@ static int task_start(int i, uint32_t entry, uint32_t sp, uint16_t fs, const cha
     f->rip = entry; f->cs = 0x1B; f->rflags = 0x202; f->rsp = sp; f->ss = 0x23;
     T[i].rsp = (uint64_t)(uintptr_t)f; T[i].kstop = top; T[i].fs = fs; T[i].kind = kind;
     T[i].pid = next_pid++; T[i].t0 = ticks; T[i].code = 0; T[i].fg = 0; T[i].cpu_ticks = 0;
-    T[i].owner = i; T[i].clear_tid = 0;
+    T[i].owner = i; T[i].clear_tid = 0; T[i].tls_base = 0; T[i].gs = 0; T[i].mmap_top = 0x20000000u;
+    fpu_reset(i);
     scpy(T[i].name, name, 32);
     T[i].state = T_READY;
     return T[i].pid;
@@ -57,7 +68,7 @@ static void task_exit_group(int code) {
 }
 /* Linux clone() with CLONE_VM: a new thread in the same address space. The child resumes right after the
    system call with eax = 0 on its own stack; the parent gets the new thread id. */
-static int task_clone(struct regs *r, uint32_t flags, uint32_t stack, uint32_t ctid) {
+static int task_clone(struct regs *r, uint32_t flags, uint32_t stack, uint32_t ctid, const uint32_t *tls_desc) {
     if (!(flags & 0x100)) return -38;                       /* no CLONE_VM = fork: not supported yet */
     int i = task_alloc(); if (i < 0) return -11;            /* EAGAIN: no free task slot */
     T[i].kstack = kmalloc(65536); if (!T[i].kstack) return -12;
@@ -68,6 +79,9 @@ static int task_clone(struct regs *r, uint32_t flags, uint32_t stack, uint32_t c
     T[i].rsp = (uint64_t)(uintptr_t)f; T[i].kstop = top; T[i].fs = T[tcur].fs; T[i].kind = T[tcur].kind;
     T[i].pid = next_pid++; T[i].t0 = ticks; T[i].code = 0; T[i].fg = 0; T[i].cpu_ticks = 0;
     T[i].owner = T[tcur].owner; T[i].clear_tid = (flags & 0x200000) ? ctid : 0;
+    T[i].tls_base = T[tcur].tls_base; T[i].gs = T[tcur].gs;
+    if ((flags & 0x80000) && tls_desc) { T[i].tls_base = tls_desc[1]; T[i].gs = 0x43; }   /* CLONE_SETTLS: the new thread's own TLS */
+    __asm__ volatile("fxsave %0" : "=m"(fpu_area[i]));                 /* the thread starts with the caller's FPU state */
     scpy(T[i].name, T[tcur].name, 24); scat(T[i].name, " thread");
     T[i].state = T_READY; threads_started++;
     return T[i].pid;
@@ -84,13 +98,19 @@ static struct regs *sched_switch(struct regs *r) {
     if (tcur == 0)                                               /* from the desktop: next program, round robin */
         for (int k = 1; k <= NTASK; k++) { int j = (last_user + k) % NTASK; if (j && T[j].state == T_READY) { n = j; break; } }
     if (n) last_user = n;
-    if (n != tcur) ctx_switches++;
+    if (n != tcur) {
+        ctx_switches++;
+        __asm__ volatile("fxsave %0" : "=m"(fpu_area[tcur]));
+        __asm__ volatile("fxrstor %0" : : "m"(fpu_area[n]));
+    }
     tcur = n; slice_t0 = ticks;
     if (n == 0) { vm_kernel(); vsp = 0; }
     else {
         vsp = &vspaces[T[n].owner]; write_cr3(vsp->pml4);
         tss.rsp0 = T[n].kstop;                                   /* where the CPU puts this program's interrupts */
-        __asm__ volatile("mov %0, %%ds; mov %0, %%es; mov %0, %%gs" : : "r"((uint16_t)0x23));
+        __asm__ volatile("mov %0, %%ds; mov %0, %%es" : : "r"((uint16_t)0x23));
+        if (T[n].gs == 0x43) gdt_set(8, T[n].tls_base, 0xFFFFF, 0xF2, 0xCF);   /* this thread's TLS block */
+        __asm__ volatile("mov %0, %%gs" : : "r"(T[n].gs ? T[n].gs : (uint16_t)0x23));
         __asm__ volatile("mov %0, %%fs" : : "r"(T[n].fs));
     }
     return (struct regs *)(uintptr_t)T[n].rsp;

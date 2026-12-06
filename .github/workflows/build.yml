@@ -29,6 +29,15 @@ jobs:
         run: python3 tools/satatest.py tenketsu-kernel.iso || true
       - name: Microphone test (HD Audio input stream)
         run: python3 tools/mictest.py tenketsu-kernel.iso || true
+      - name: Program files from a USB disk (glibc C, Tenketsu SDK, Windows exe)
+        run: |
+          mkdir -p progs
+          gcc -m32 -static -O2 -pthread -o progs/cprog tools/progs/cprog.c -lm && ls -la progs/cprog || true
+          make -C sdk && cp sdk/out/* progs/ || true
+          cp build/win/bench.exe progs/ || true
+          echo "Tenketsu USB test file" > progs/readme.txt
+          python3 tools/progtest.py tenketsu-kernel.iso progs || true
+          python3 -c "import shutil; shutil.make_archive('shots/tenketsu-sdk', 'zip', '.', 'sdk')" && ls -la shots/tenketsu-sdk.zip || true
       - name: Tenketsu Boot (own UEFI bootloader) test
         run: make esp && python3 tools/uefitest.py || true
       - name: USB stick package for real laptops (Tenketsu Boot + kernel)

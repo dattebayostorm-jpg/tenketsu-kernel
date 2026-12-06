@@ -33,16 +33,18 @@ static int unix_time(void) {
     return days * 86400 + h * 3600 + m * 60 + s - 19800;   /* RTC is local time (IST, UTC+5:30) */
 }
 static void win_syscall(struct regs *r);
+static int lin_sys2(struct regs *r, int n, int *ret);              /* linuxfs.c: files, mmap, TLS, clocks, ... */
+static void lin_fds_init(int ti, const char *cwd);
 static void syscall_handler(struct regs *r) {
     if ((r->rax & 0xFF000000u) == 0x57000000u) { win_syscall(r); return; }      /* calls from Windows programs */
     int n = (int)r->rax; uint32_t a = r->rbx, b = r->rcx, c = r->rdx; int ret = -38;   /* -ENOSYS */
+    if (lin_sys2(r, n, &ret)) { r->rax = (uint32_t)ret; return; }
     switch (n) {
     case 1:                                                                    /* exit: this thread (the main thread takes the program) */
         if (T[tcur].clear_tid && uptr(T[tcur].clear_tid, 4)) *(volatile uint32_t *)(uintptr_t)T[tcur].clear_tid = 0;
         if (T[tcur].owner == tcur) task_exit_group((int)a); else task_exit((int)a);
         break;
     case 252: task_exit_group((int)a); break;                                 /* exit_group: every thread */
-    case 120: ret = task_clone(r, a, b, (uint32_t)r->rdi); break;             /* clone (threads only: needs CLONE_VM) */
     case 224: ret = T[tcur].pid; break;                                        /* gettid */
     case 158: need_resched = 1; ret = 0; break;                                /* sched_yield */
     case 240: {                                                                /* futex: WAIT sleeps one tick if *uaddr == val (wakeups may be early: allowed) */
@@ -58,7 +60,7 @@ static void syscall_handler(struct regs *r) {
     case 45: { Task *t = &T[T[tcur].owner]; if (a >= t->brk0 && a < t->brk0 + 32 * 1024 * 1024 && vm_map_range(t->brk, a)) t->brk = a; ret = (int)t->brk; break; }   /* brk: real pages */
     case 122: if (!uptr(a, 390)) { ret = -14; break; } {                                                                /* uname */
         char *u = (char *)a; for (int i = 0; i < 65 * 6; i++) u[i] = 0;
-        scpy(u, "Tenketsu", 65); scpy(u + 65, "tenketsu", 65); scpy(u + 130, "0.3-linux-abi", 65);
+        scpy(u, "Tenketsu", 65); scpy(u + 65, "tenketsu", 65); scpy(u + 130, "6.1.0-tenketsu", 65);
         scpy(u + 195, "Tenketsu OS (from scratch)", 65); scpy(u + 260, "i686", 65); ret = 0; break; }
     case 13: ret = unix_time(); if (a) *(int *)a = ret; break;                 /* time */
     case 162: {                                                                /* nanosleep */
@@ -72,7 +74,8 @@ static void syscall_handler(struct regs *r) {
     r->rax = (uint32_t)ret;
 }
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
-static int linux_exec(const uint8_t *img, uint32_t size, const char *argv0) {
+static uint32_t lin_push_str(uint32_t *sp, const char *str) { uint32_t L = (uint32_t)kstrlen(str) + 1; *sp -= L; kmemcpy((void *)(uintptr_t)*sp, str, L); return *sp; }
+static int linux_exec_args(const uint8_t *img, uint32_t size, const char *argv0, const char *args) {
     lin_err[0] = 0;
     if (size < 52 || img[0] != 0x7F || img[1] != 'E' || img[2] != 'L' || img[3] != 'F') { scpy(lin_err, "not an ELF file", 80); return -1; }
     if (img[4] != 1 || (img[18] | (img[19] << 8)) != 3) { scpy(lin_err, "not a 32-bit x86 (i386) program", 80); return -1; }
@@ -103,26 +106,53 @@ static int linux_exec(const uint8_t *img, uint32_t size, const char *argv0) {
     uint32_t top = 0x3FF00000u, sp = top;                         /* stack: 64 KB now, up to 8 MB on demand */
     ok = ok && vm_map_range(top - 0x10000, top);
     vm_lazy(top - 0x800000, top);
+    vm_lazy(0x20000000u, 0x3E000000u);                            /* mmap area: pages arrive on first touch */
     if (!ok) { vm_leave(); scpy(lin_err, "out of memory", 80); return -1; }
-    /* stack: argc, argv[0], NULL, envp NULL, auxv {AT_PAGESZ, 4096}, {AT_NULL} */
-    int L = (int)kstrlen(argv0) + 1; sp -= (uint32_t)L; kmemcpy((void *)(uintptr_t)sp, argv0, (uint32_t)L); uint32_t a0 = sp;
-    sp &= ~15u;
-    uint32_t v[8] = { 1, a0, 0, 0, 6, 4096, 0, 0 };
-    sp -= sizeof(v); kmemcpy((void *)(uintptr_t)sp, v, sizeof(v));
+    /* where the program headers are in memory (glibc finds its TLS template through them) */
+    uint32_t phdr_va = 0;
+    for (int i = 0; i < phnum; i++) {
+        const uint8_t *ph = img + phoff + (uint32_t)i * (uint32_t)phent;
+        uint32_t off = rd32(ph + 4), fsz = rd32(ph + 16);
+        if (rd32(ph) == 1 && phoff >= off && phoff + (uint32_t)(phent * phnum) <= off + fsz) { phdr_va = rd32(ph + 8) + (phoff - off); break; }
+    }
+    /* the start-up stack, like Linux: argc, argv[], NULL, envp[], NULL, auxv pairs, AT_NULL; the strings above it */
+    uint32_t av[17]; int ac = 0;
+    av[ac++] = lin_push_str(&sp, argv0);
+    { char w[128]; const char *q = args ? args : "";
+      while (*q && ac < 16) { while (*q == ' ') q++; if (!*q) break; int k = 0; while (*q && *q != ' ' && k < 127) w[k++] = *q++; w[k] = 0; av[ac++] = lin_push_str(&sp, w); } }
+    static const char *const envs[] = { "HOME=/home", "PATH=/usb:/home:/", "TERM=dumb", "LANG=C", "USER=tenketsu", "SHELL=/bin/tsh" };
+    uint32_t ev[6]; for (int i = 0; i < 6; i++) ev[i] = lin_push_str(&sp, envs[i]);
+    uint32_t plat = lin_push_str(&sp, "i686");
+    sp -= 16; uint32_t rnd = sp;
+    for (int i = 0; i < 16; i++) { uint32_t lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); ((uint8_t *)(uintptr_t)rnd)[i] = (uint8_t)(lo ^ (lo >> 8) ^ (uint32_t)i * 37u); }
+    uint32_t cpu_d; { uint32_t a_, b_, c_; __asm__ volatile("cpuid" : "=a"(a_), "=b"(b_), "=c"(c_), "=d"(cpu_d) : "a"(1)); (void)a_; (void)b_; (void)c_; }
+    uint32_t aux[] = { 3, phdr_va, 4, (uint32_t)phent, 5, (uint32_t)phnum, 6, 4096, 7, 0, 8, 0, 9, entry, 11, 1000, 12, 1000, 13, 1000, 14, 1000,
+                       15, plat, 16, cpu_d, 17, 100, 23, 0, 25, rnd, 31, av[0], 0, 0 };
+    uint32_t nw = 1 + (uint32_t)ac + 1 + 6 + 1 + (uint32_t)(sizeof(aux) / 4);
+    sp = (sp - nw * 4) & ~15u;
+    { uint32_t *w = (uint32_t *)(uintptr_t)sp; int k = 0;
+      w[k++] = (uint32_t)ac; for (int i = 0; i < ac; i++) w[k++] = av[i];
+      w[k++] = 0;
+      for (int i = 0; i < 6; i++) w[k++] = ev[i];
+      w[k++] = 0;
+      for (uint32_t i = 0; i < sizeof(aux) / 4; i++) w[k++] = aux[i]; }
     lin_runs++;
     dbg("linux: running "); dbg(argv0); dbg("\n");
     vm_kernel();                                                  /* back to the desktop's view; the program runs as a task */
     uint32_t brk0 = T[ti].brk0;
     int pid = task_start(ti, entry, sp, 0x23, argv0, 1);
     T[ti].brk0 = T[ti].brk = brk0;
+    if (pid >= 0) lin_fds_init(ti, 0);              /* standard in/out/error + the shell's current folder */
     if (pid < 0) { vm_free(vsp); scpy(lin_err, "out of memory", 80); return -1; }
     return pid;
 }
+static int linux_exec(const uint8_t *img, uint32_t size, const char *argv0) { return linux_exec_args(img, size, argv0, ""); }
 static int linux_cmd(char *line) {
     if (kstreq(line, "linux") || kstreq(line, "bins")) {
         puts("  Real Linux i386 programs (ELF) that Tenketsu can run in user mode:\n");
         for (int i = 0; i < NLBIN; i++) { puts("    ./"); puts(LBIN[i].name); puts("   "); putu((uint32_t)(LBIN[i].end - LBIN[i].start)); puts(" bytes - "); puts(LBIN[i].desc); putc(10); }
-        puts("  System calls supported: exit read write writev getpid getuid brk uname time nanosleep ioctl clone gettid futex\n");
+        puts("  Also any i386 Linux program file (static, e.g. gcc -m32 -static): /usb/prog args  or  ./prog\n");
+        puts("  About 100 system calls: files, folders, mmap, threads + TLS, clocks, sleep (no fork/pipes/sockets yet)\n");
         return 1;
     }
     if (line[0] == '.' && line[1] == '/') {

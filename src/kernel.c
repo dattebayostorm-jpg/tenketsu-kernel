@@ -72,7 +72,7 @@ struct gdt_entry { uint16_t lim; uint16_t base_lo; uint8_t base_mid; uint8_t acc
 struct gdt_ptr { uint16_t limit; uint64_t base; } __attribute__((packed));
 /* 64-bit kernel. Selectors: 0x08 kernel code (64-bit), 0x10 kernel data, 0x1B user code (32-bit compatibility mode,
    for 32-bit Linux and Windows programs), 0x23 user data, 0x28 TSS (takes 2 slots), 0x3B user FS (Windows TEB) */
-static struct gdt_entry gdt[8];
+static struct gdt_entry gdt[10];
 struct tss_t { uint32_t r0; uint64_t rsp0, rsp1, rsp2, r1, ist[7], r2; uint16_t r3, iomap; } __attribute__((packed));
 static struct tss_t tss;
 static uint8_t kstack_irq[65536] __attribute__((aligned(16)));   /* kernel stack used when user programs are interrupted */
@@ -96,6 +96,7 @@ static void gdt_init(void) {
     gdt_set(5, (uint32_t)tb, sizeof(tss) - 1, 0x89, 0x00);     /* 64-bit TSS: low half */
     *(uint64_t *)&gdt[6] = tb >> 32;                           /* 64-bit TSS: high half of the base */
     gdt_set(7, 0, 0xFFF, 0xF2, 0x40);                          /* user FS segment (Windows thread block, set per program) */
+    gdt_set(8, 0, 0xFFFFF, 0xF2, 0xCF);                        /* user GS: Linux thread-local storage (set_thread_area), base set per thread */
     gdt_flush((uint64_t)&gp);
     tss_flush();
 }

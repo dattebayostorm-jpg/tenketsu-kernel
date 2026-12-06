@@ -1,0 +1,73 @@
+# Program-file test: puts real program files on a FAT32 disk (like a USB stick) and runs them from Tenketsu's terminal:
+#   cprog      - a normal glibc C program (gcc -m32 -static -pthread): printf, floats, malloc/mmap, files, folders,
+#                opendir, time, sleep, pthreads, thread-local storage. It scores itself.
+#   hello, files, threads - Tenketsu SDK examples (sdk/)
+#   bench.exe  - a Windows program built with MinGW
+# Usage: python3 tools/progtest.py tenketsu-kernel.iso progs/
+import json, os, socket, subprocess, sys, time
+iso, pdir = sys.argv[1], sys.argv[2]
+for f in ("/tmp/p.sock", "/tmp/pserial.log"):
+    if os.path.exists(f): os.remove(f)
+subprocess.run(["dd", "if=/dev/zero", "of=/tmp/pdisk.img", "bs=1M", "count=16"], capture_output=True)
+subprocess.run(["dd", "if=/dev/zero", "of=/tmp/pfat.img", "bs=1M", "count=64"], capture_output=True)
+subprocess.run(["mkfs.fat", "-F", "32", "-s", "1", "-n", "PROGS", "/tmp/pfat.img"], capture_output=True)
+for name in sorted(os.listdir(pdir)):
+    subprocess.run(["mcopy", "-i", "/tmp/pfat.img", os.path.join(pdir, name), "::/" + name], check=False)
+print(subprocess.run(["mdir", "-i", "/tmp/pfat.img", "::/"], capture_output=True, text=True).stdout)
+q = subprocess.Popen(["qemu-system-x86_64", "-cdrom", iso, "-drive", "file=/tmp/pdisk.img,format=raw,if=ide,index=0",
+    "-drive", "file=/tmp/pfat.img,format=raw,if=ide,index=1", "-boot", "d",
+    "-m", "512", "-vga", "std", "-display", "none", "-serial", "file:/tmp/pserial.log", "-rtc", "base=localtime",
+    "-qmp", "unix:/tmp/p.sock,server,nowait"])
+for _ in range(100):
+    if os.path.exists("/tmp/p.sock"): break
+    time.sleep(0.1)
+s = socket.socket(socket.AF_UNIX); s.connect("/tmp/p.sock"); f = s.makefile("rw")
+def cmd(c, **a):
+    f.write(json.dumps({"execute": c, "arguments": a} if a else {"execute": c}) + "\n"); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if "return" in r or "error" in r: return r
+f.readline(); cmd("qmp_capabilities")
+def log(): return open("/tmp/pserial.log", errors="ignore").read() if os.path.exists("/tmp/pserial.log") else ""
+for _ in range(900):
+    if "crypto self-test" in log(): break
+    time.sleep(0.1)
+time.sleep(4)
+QC = {" ": "spc", "\n": "ret", "-": "minus", "/": "slash", ".": "dot"}
+def key(k, down): cmd("input-send-event", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}}])
+def tap(k): key(k, True); time.sleep(0.05); key(k, False); time.sleep(0.08)
+def typ(t):
+    for ch in t: tap(QC.get(ch, ch))
+def shot(n): cmd("screendump", filename="/tmp/" + n + ".ppm"); time.sleep(0.6); subprocess.run(["convert", "/tmp/" + n + ".ppm", "shots/" + n + ".png"])
+def wait_for(text, secs):
+    for _ in range(int(secs * 10)):
+        if text in log(): return True
+        time.sleep(0.1)
+    return False
+tap("ret"); time.sleep(1.5)
+tap("meta_l"); time.sleep(1); typ("terminal"); tap("ret"); time.sleep(1.5)
+typ("clear\n"); time.sleep(0.5)
+typ("/usb/cprog hello 42\n"); wait_for("GLIBC TEST", 40); time.sleep(1.5)
+shot("95-glibc-program")
+typ("clear\n"); time.sleep(0.5)
+typ("/usb/hello one two\n"); wait_for("SDK HELLO", 10); time.sleep(1)
+typ("/usb/files\n"); wait_for("SDK FILES", 10); time.sleep(1)
+typ("/usb/threads\n"); wait_for("SDK THREADS", 20); time.sleep(1)
+shot("96-sdk-programs")
+typ("clear\n"); time.sleep(0.5)
+typ("/usb/bench.exe\n"); time.sleep(8)
+shot("97-exe-from-usb")
+typ("clear\n"); time.sleep(0.5)
+typ("ls /usb\n"); time.sleep(1); typ("linux\n"); time.sleep(1)
+shot("98-program-files")
+q.terminate(); time.sleep(2)
+L = log()
+keep = [l for l in L.splitlines() if l.startswith(("  [", "  argv", "  sqrt", "  notes", "  /usb", "  time()", "  4 threads", "GLIBC", "Hello from", "SDK", "  wrote", "  read back",
+        "  argument", "run:", "linux: unknown", "user program crashed", "task:"))]
+print("\n".join(keep))
+glibc = "GLIBC TEST PASSED" in L
+print("glibc C program passed every check:", glibc)
+print("Tenketsu SDK programs OK:", all(x in L for x in ("SDK HELLO OK", "SDK FILES OK", "SDK THREADS OK")))
+exe_started = "run: started /usb/bench.exe" in L
+crashed = "user program crashed" in L.split("run: started /usb/bench.exe")[-1] if exe_started else True
+print("Windows .exe from the USB disk ran:", exe_started and not crashed)
