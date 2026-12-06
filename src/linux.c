@@ -2,22 +2,24 @@
  * Linux compatibility, milestone 1 - written from scratch.
  * Runs real i386 Linux ELF executables in user mode (ring 3) and answers their Linux system calls (int 0x80).
  * Supported now: exit, exit_group, read, write, writev, getpid, getuid, brk, uname, time, nanosleep, ioctl,
- * set_thread_area, set_tid_address. Unknown calls return -ENOSYS (and are logged).
+ * set_thread_area, set_tid_address, and threads: clone (CLONE_VM), gettid, sched_yield, futex. Unknown calls return -ENOSYS (and are logged).
  * No paging yet: programs run at their linked address in the free memory above the kernel heap.
  */
 uint64_t user_saved_rsp;                       /* used by user_run/user_return in isr.s */
 extern int user_run(uint32_t entry, uint32_t stack);
 extern void user_return(int code);
 extern const uint8_t _binary_hello_start[], _binary_hello_end[], _binary_primes_start[], _binary_primes_end[],
-    _binary_countdown_start[], _binary_countdown_end[], _binary_poke_start[], _binary_poke_end[];
+    _binary_countdown_start[], _binary_countdown_end[], _binary_poke_start[], _binary_poke_end[],
+    _binary_threads_start[], _binary_threads_end[];
 typedef struct { const char *name, *desc; const uint8_t *start, *end; } LinBin;
 static const LinBin LBIN[] = {
     { "hello", "hello world + uname, getpid, brk, time", _binary_hello_start, _binary_hello_end },
     { "primes", "the first 50 primes (pure computation + write)", _binary_primes_start, _binary_primes_end },
     { "countdown", "nanosleep between lines", _binary_countdown_start, _binary_countdown_end },
     { "poke", "memory protection test: tries to overwrite the kernel", _binary_poke_start, _binary_poke_end },
+    { "threads", "4 threads share one counter (clone, gettid, sched_yield)", _binary_threads_start, _binary_threads_end },
 };
-#define NLBIN 4
+#define NLBIN 5
 /* a user pointer is only trusted if the whole range is inside the program's own memory window */
 static int uptr(uint32_t a, uint32_t n) { return a >= VM_WIN_LO && a + n <= VM_WIN_HI && a + n >= a; }
 static uint32_t lin_brk0, lin_brk, lin_runs, lin_unknown;
@@ -35,13 +37,25 @@ static void syscall_handler(struct regs *r) {
     if ((r->rax & 0xFF000000u) == 0x57000000u) { win_syscall(r); return; }      /* calls from Windows programs */
     int n = (int)r->rax; uint32_t a = r->rbx, b = r->rcx, c = r->rdx; int ret = -38;   /* -ENOSYS */
     switch (n) {
-    case 1: case 252: task_exit((int)a); break;                                /* exit, exit_group */
+    case 1:                                                                    /* exit: this thread (the main thread takes the program) */
+        if (T[tcur].clear_tid && uptr(T[tcur].clear_tid, 4)) *(volatile uint32_t *)(uintptr_t)T[tcur].clear_tid = 0;
+        if (T[tcur].owner == tcur) task_exit_group((int)a); else task_exit((int)a);
+        break;
+    case 252: task_exit_group((int)a); break;                                 /* exit_group: every thread */
+    case 120: ret = task_clone(r, a, b, (uint32_t)r->rdi); break;             /* clone (threads only: needs CLONE_VM) */
+    case 224: ret = T[tcur].pid; break;                                        /* gettid */
+    case 158: need_resched = 1; ret = 0; break;                                /* sched_yield */
+    case 240: {                                                                /* futex: WAIT sleeps one tick if *uaddr == val (wakeups may be early: allowed) */
+        int op = (int)(b & 127);
+        if (op == 0) { if (!uptr(a, 4)) { ret = -14; break; } if (*(volatile int *)(uintptr_t)a != (int)c) { ret = -11; break; } task_sleep(1); ret = 0; }
+        else if (op == 1) ret = 0;
+        break; }
     case 3: ret = 0; break;                                                    /* read: end of input */
-    case 4: if (!uptr(b, c)) { ret = -14; break; } if (a == 1 || a == 2) { const char *p = (const char *)b; for (uint32_t i = 0; i < c; i++) putc(p[i]); ret = (int)c; } else ret = -9; break;
+    case 4: if (!uptr(b, c)) { ret = -14; break; } if (a == 1 || a == 2) { const char *p = (const char *)b; for (uint32_t i = 0; i < c; i++) { putc(p[i]); ser_putc(p[i]); } ret = (int)c; }   /* also to serial: CI reads it */ else ret = -9; break;
     case 146: if (!uptr(b, c * 8)) { ret = -14; break; } if (a == 1 || a == 2) { const uint32_t *iov = (const uint32_t *)b; ret = 0; for (uint32_t i = 0; i < c; i++) { const char *p = (const char *)iov[i * 2]; for (uint32_t k = 0; k < iov[i * 2 + 1]; k++) putc(p[k]); ret += (int)iov[i * 2 + 1]; } } else ret = -9; break;
-    case 20: ret = T[tcur].pid; break;                                         /* getpid */
+    case 20: ret = T[T[tcur].owner].pid; break;                               /* getpid: the program, not the thread */
     case 24: case 47: case 49: case 50: ret = 1000; break;                     /* getuid/getgid/geteuid/getegid */
-    case 45: { Task *t = &T[tcur]; if (a >= t->brk0 && a < t->brk0 + 32 * 1024 * 1024 && vm_map_range(t->brk, a)) t->brk = a; ret = (int)t->brk; break; }   /* brk: real pages */
+    case 45: { Task *t = &T[T[tcur].owner]; if (a >= t->brk0 && a < t->brk0 + 32 * 1024 * 1024 && vm_map_range(t->brk, a)) t->brk = a; ret = (int)t->brk; break; }   /* brk: real pages */
     case 122: if (!uptr(a, 390)) { ret = -14; break; } {                                                                /* uname */
         char *u = (char *)a; for (int i = 0; i < 65 * 6; i++) u[i] = 0;
         scpy(u, "Tenketsu", 65); scpy(u + 65, "tenketsu", 65); scpy(u + 130, "0.3-linux-abi", 65);
@@ -51,7 +65,8 @@ static void syscall_handler(struct regs *r) {
         if (!uptr(a, 8)) { ret = -14; break; }
         const int *ts = (const int *)(uintptr_t)a; task_sleep((uint32_t)(ts[0] * 100 + ts[1] / 10000000)); ret = 0; break; }   /* no CPU while asleep */
     case 54: ret = -25; break;                                                 /* ioctl: not a terminal device */
-    case 243: case 258: ret = 0; break;                                        /* set_thread_area, set_tid_address */
+    case 243: ret = 0; break;                                                  /* set_thread_area */
+    case 258: T[tcur].clear_tid = a; ret = T[tcur].pid; break;                /* set_tid_address */
     default: lin_unknown++; dbgn("linux: unknown system call ", (uint32_t)n); break;
     }
     r->rax = (uint32_t)ret;
@@ -107,7 +122,7 @@ static int linux_cmd(char *line) {
     if (kstreq(line, "linux") || kstreq(line, "bins")) {
         puts("  Real Linux i386 programs (ELF) that Tenketsu can run in user mode:\n");
         for (int i = 0; i < NLBIN; i++) { puts("    ./"); puts(LBIN[i].name); puts("   "); putu((uint32_t)(LBIN[i].end - LBIN[i].start)); puts(" bytes - "); puts(LBIN[i].desc); putc(10); }
-        puts("  System calls supported: exit read write writev getpid getuid brk uname time nanosleep ioctl\n");
+        puts("  System calls supported: exit read write writev getpid getuid brk uname time nanosleep ioctl clone gettid futex\n");
         return 1;
     }
     if (line[0] == '.' && line[1] == '/') {

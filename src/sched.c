@@ -6,6 +6,8 @@
  *  - programs are pre-empted by the timer (every 10 ms) so a busy program can never freeze the desktop
  *  - the desktop hands the CPU over after every frame it draws (task_yield -> int 0x81)
  *  - sleeping programs use no CPU; exited or crashed programs become zombies until the desktop cleans them up
+ *  - threads: a program can start more tasks that share its address space (Linux clone with CLONE_VM);
+ *    exit_group, a crash or kill stops every thread of the program, and the memory is freed once
  */
 enum { T_FREE, T_READY, T_SLEEP, T_ZOMBIE };
 typedef struct {
@@ -13,6 +15,8 @@ typedef struct {
     char name[32];
     uint64_t rsp, kstop; uint8_t *kstack;           /* saved register frame, kernel stack */
     uint16_t fs; uint32_t wake, t0, brk0, brk, cpu_ticks;
+    int owner;                                       /* slot whose address space this task runs in (itself, or its process for a thread) */
+    uint32_t clear_tid;                              /* Linux CLONE_CHILD_CLEARTID / set_tid_address: zeroed when the thread exits */
 } Task;
 static Task T[NTASK];
 static int next_pid = 100;
@@ -36,11 +40,38 @@ static int task_start(int i, uint32_t entry, uint32_t sp, uint16_t fs, const cha
     f->rip = entry; f->cs = 0x1B; f->rflags = 0x202; f->rsp = sp; f->ss = 0x23;
     T[i].rsp = (uint64_t)(uintptr_t)f; T[i].kstop = top; T[i].fs = fs; T[i].kind = kind;
     T[i].pid = next_pid++; T[i].t0 = ticks; T[i].code = 0; T[i].fg = 0; T[i].cpu_ticks = 0;
+    T[i].owner = i; T[i].clear_tid = 0;
     scpy(T[i].name, name, 32);
     T[i].state = T_READY;
     return T[i].pid;
 }
 static void task_exit(int code) { if (tcur) { T[tcur].code = code; T[tcur].state = T_ZOMBIE; need_resched = 1; } }
+static uint32_t threads_started;
+/* the whole program: every thread that shares this task's address space */
+static void task_exit_group(int code) {
+    if (!tcur) return;
+    int o = T[tcur].owner;
+    for (int k = 1; k < NTASK; k++) if (k != tcur && T[k].owner == o && (T[k].state == T_READY || T[k].state == T_SLEEP)) { T[k].code = code; T[k].state = T_ZOMBIE; }
+    T[o].code = code;
+    task_exit(code);
+}
+/* Linux clone() with CLONE_VM: a new thread in the same address space. The child resumes right after the
+   system call with eax = 0 on its own stack; the parent gets the new thread id. */
+static int task_clone(struct regs *r, uint32_t flags, uint32_t stack, uint32_t ctid) {
+    if (!(flags & 0x100)) return -38;                       /* no CLONE_VM = fork: not supported yet */
+    int i = task_alloc(); if (i < 0) return -11;            /* EAGAIN: no free task slot */
+    T[i].kstack = kmalloc(65536); if (!T[i].kstack) return -12;
+    uint64_t top = ((uint64_t)(uintptr_t)T[i].kstack + 65536) & ~15ull;
+    struct regs *f = (struct regs *)(uintptr_t)(top - sizeof(struct regs));
+    for (uint32_t k = 0; k < sizeof(struct regs); k++) ((uint8_t *)f)[k] = ((uint8_t *)r)[k];
+    f->rax = 0; if (stack) f->rsp = stack;
+    T[i].rsp = (uint64_t)(uintptr_t)f; T[i].kstop = top; T[i].fs = T[tcur].fs; T[i].kind = T[tcur].kind;
+    T[i].pid = next_pid++; T[i].t0 = ticks; T[i].code = 0; T[i].fg = 0; T[i].cpu_ticks = 0;
+    T[i].owner = T[tcur].owner; T[i].clear_tid = (flags & 0x200000) ? ctid : 0;
+    scpy(T[i].name, T[tcur].name, 24); scat(T[i].name, " thread");
+    T[i].state = T_READY; threads_started++;
+    return T[i].pid;
+}
 static void task_sleep(uint32_t t) { if (tcur) { T[tcur].wake = ticks + t; T[tcur].state = T_SLEEP; need_resched = 1; } }
 static int tasks_alive(void) { int n = 0; for (int i = 1; i < NTASK; i++) if (T[i].state == T_READY || T[i].state == T_SLEEP) n++; return n; }
 static void task_yield(void) { for (int i = 1; i < NTASK; i++) if (T[i].state != T_FREE) { __asm__ volatile("int $0x81"); return; } }
@@ -57,7 +88,7 @@ static struct regs *sched_switch(struct regs *r) {
     tcur = n; slice_t0 = ticks;
     if (n == 0) { vm_kernel(); vsp = 0; }
     else {
-        vsp = &vspaces[n]; write_cr3(vsp->pml4);
+        vsp = &vspaces[T[n].owner]; write_cr3(vsp->pml4);
         tss.rsp0 = T[n].kstop;                                   /* where the CPU puts this program's interrupts */
         __asm__ volatile("mov %0, %%ds; mov %0, %%es; mov %0, %%gs" : : "r"((uint16_t)0x23));
         __asm__ volatile("mov %0, %%fs" : : "r"(T[n].fs));
@@ -70,6 +101,12 @@ static void term_prompt(void);
 static void tasks_reap(void) {
     for (int i = 1; i < NTASK; i++) {
         if (T[i].state != T_ZOMBIE) continue;
+        if (T[i].owner != i) {                                  /* a thread: its program goes on (or is being reaped too) */
+            dbg("task: thread "); dbgn("exited, id ", (uint32_t)T[i].pid);
+            kfree(T[i].kstack); T[i].kstack = 0; T[i].state = T_FREE; T[i].owner = i; continue;
+        }
+        int busy = 0; for (int k = 1; k < NTASK; k++) if (k != i && T[k].owner == i && T[k].state != T_FREE && T[k].state != T_ZOMBIE) busy = 1;
+        if (busy) continue;                                     /* threads still use its memory */
         if (T[i].fg) {
             puts("  [exited with code "); if (T[i].code < 0) { putc('-'); putu((uint32_t)-T[i].code); } else putu((uint32_t)T[i].code);
             puts(" after "); putu((ticks - T[i].t0) * 10); puts(" ms]\n");
@@ -84,6 +121,7 @@ static void term_stop_fg(void) { int i = task_find(term_fg_pid); if (i > 0) { pu
 static void task_kill(int i, int code) {
     if (i <= 0 || T[i].state == T_FREE || T[i].state == T_ZOMBIE) return;
     T[i].code = code; T[i].state = T_ZOMBIE;
+    if (T[i].owner == i) for (int k = 1; k < NTASK; k++) if (k != i && T[k].owner == i && T[k].state != T_FREE) { T[k].code = code; T[k].state = T_ZOMBIE; }
 }
 /* "prog &" runs in the background; otherwise the terminal waits for it (the rest of the desktop keeps running) */
 static int bg_strip(char *line) {
@@ -106,7 +144,7 @@ static int tasks_cmd(char *line) {
             uint32_t pg = i ? (uint32_t)vspaces[i].nframes : 0; putu(pg); puts(pg < 10 ? "      " : pg < 100 ? "     " : "    ");
             putu(T[i].cpu_ticks * 10); puts("     "); puts(T[i].name); putc(10);
         }
-        puts("  task switches so far: "); putu(ctx_switches); putc(10);
+        puts("  task switches so far: "); putu(ctx_switches); puts("   threads started: "); putu(threads_started); putc(10);
         return 1;
     }
     if (kstarts(line, "kill ")) {

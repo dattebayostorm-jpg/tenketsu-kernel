@@ -86,7 +86,7 @@ static void user_crash(struct regs *r) {
     puts("\n  [the program crashed: "); puts(r->int_no < 20 ? EXC[r->int_no] : "exception"); puts(" at 0x"); puts(h);
     puts(" - Tenketsu stopped it; the system is fine]\n");
     dbg("user program crashed: "); dbg(r->int_no < 20 ? EXC[r->int_no] : "?"); dbg(" eip="); dbg(h); dbg("\n");
-    task_exit(-1);
+    task_exit_group(-1);
 }
 
 /* ---------------------------------------------------------------- PE loader */
