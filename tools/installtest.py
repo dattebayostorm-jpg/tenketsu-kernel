@@ -18,16 +18,24 @@ win_before = hashlib.sha256(open("/tmp/iwin.img", "rb").read()).hexdigest()
 src_before = hashlib.sha256(open("build/esp.img", "rb").read()).hexdigest()
 win_mb = os.path.getsize("/tmp/iwin.img") // (1024 * 1024)
 
+# -cdrom already occupies IDE index 2 (secondary master). The boot files go on a USB stick,
+# which is where the installer looks first. The empty disk is the secondary slave; the Windows
+# disk is the primary slave. The primary master is the disk Tenketsu itself is using.
 q = subprocess.Popen(["qemu-system-x86_64", "-cdrom", iso,
     "-drive", "file=/tmp/isys.img,format=raw,if=ide,index=0",
-    "-drive", "file=build/esp.img,format=raw,if=ide,index=1",
-    "-drive", "file=/tmp/iblank.img,format=raw,if=ide,index=2",
-    "-drive", "file=/tmp/iwin.img,format=raw,if=ide,index=3",
+    "-drive", "file=/tmp/iwin.img,format=raw,if=ide,index=1",
+    "-drive", "file=/tmp/iblank.img,format=raw,if=ide,index=3",
+    "-device", "qemu-xhci,id=xhci",
+    "-drive", "if=none,id=stick,format=raw,file=build/esp.img",
+    "-device", "usb-storage,bus=xhci.0,drive=stick",
     "-boot", "d", "-m", "256", "-vga", "std", "-display", "none",
     "-serial", "file:/tmp/iserial.log", "-rtc", "base=localtime",
     "-qmp", "unix:/tmp/i.sock,server,nowait"])
 for _ in range(100):
     if os.path.exists("/tmp/i.sock"): break
+    if q.poll() is not None:
+        print("qemu exited before QMP:", q.returncode)
+        sys.exit(1)
     time.sleep(0.1)
 s = socket.socket(socket.AF_UNIX); s.connect("/tmp/i.sock"); f = s.makefile("rw")
 def cmd(c, **a):
@@ -60,7 +68,7 @@ for _ in range(80):
     time.sleep(0.25)
 time.sleep(0.4)
 typ("install-tenketsu blank\n")
-for _ in range(360):                                 # up to 3 minutes of copying
+for _ in range(720):                                 # up to 6 minutes: the kernel is copied off the USB stick
     if "install: done" in log() or "install: failed" in log(): break
     time.sleep(0.5)
 time.sleep(0.8); shot("94-installer")
