@@ -10,7 +10,8 @@
  *  - the rest of glibc's start-up: rt_sigaction/rt_sigprocmask (accepted, no signal delivery yet), set_robust_list,
  *    rseq (not supported - glibc copes), prlimit64, getrandom, sched_getaffinity, sysinfo, uid/gid calls
  * Not yet: fork/execve, pipes, sockets, signal delivery, reading the keyboard (stdin reads return end-of-file).
- * munmap keeps the pages until the program exits.
+ * munmap forgets the pages (the frames are released when the program exits). mprotect is accepted and does nothing:
+ * every page is left writable, which is what the dynamic linker needs when it fills in a library.
  */
 #define LFDN 32
 typedef struct { uint8_t kind, dir; uint16_t acc; uint32_t flags, ino, clus, size, pos; } LFd;   /* kind: 0 free, 1 terminal, 2 TKFS, 3 FAT (/usb), 4 /dev/null, 5 pipe (ino = pipe number) */
@@ -275,6 +276,14 @@ static int l_mmap(uint32_t addr, uint32_t len, uint32_t prot, uint32_t flags, in
     lin_mmaps++;
     return (int)a;
 }
+/* munmap: the dynamic linker reserves a span, maps the real segments over it, then releases the spare ends */
+static int l_munmap(uint32_t addr, uint32_t len) {
+    if (!len || (addr & 0xFFF)) return -22;
+    uint32_t L = (len + 0xFFFu) & ~0xFFFu;
+    if (!uptr(addr, L)) return -22;
+    vm_unmap(addr, addr + L);
+    return 0;
+}
 static int l_rlimit(int res, uint32_t ua, int wide) {
     if (!ua) return 0;
     if (!uok(ua, wide ? 16 : 8)) return -14;
@@ -322,11 +331,13 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
             R += k; if ((uint32_t)k < iov[i * 2 + 1]) break;
         }
         break; }
-    case 180: case 181: {                                               /* pread64 / pwrite64 */
+    case 180: case 181: {                                               /* pread64 / pwrite64: i386 passes the offset low half in esi, high half in edi */
         f = fdp((int)a); if (!f) { R = -9; break; }
+        if (f->kind == 1 || f->kind == 5) { R = -29; break; }           /* ESPIPE */
+        if (e) { R = -75; break; }                                      /* EOVERFLOW: bigger than 4 GB */
         uint32_t keep = f->pos; f->pos = d; R = n == 180 ? l_read((int)a, b, c) : l_write((int)a, b, c); f->pos = keep; break; }
     case 5: R = l_open(a, b); break;
-    case 295: R = l_open(b, c); break;                                  /* openat (AT_FDCWD / absolute paths) */
+    case 295: R = l_open(b, c); break;                                  /* openat: path + flags, O_CLOEXEC kept on the fd */
     case 6: f = fdp((int)a); if (!f) { R = -9; break; } fd_unref(f); f->kind = 0; R = 0; break;
     case 19: case 140: {                                                /* lseek / _llseek */
         f = fdp((int)a); if (!f) { R = -9; break; }
@@ -410,7 +421,8 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
         if (!uok(a, 24)) { R = -14; break; }
         const uint32_t *m = (const uint32_t *)(uintptr_t)a;
         R = l_mmap(m[0], m[1], m[2], m[3], (int)m[4], m[5]); break; }
-    case 91: case 125: case 219: case 144: R = 0; break;                /* munmap (pages kept until exit), mprotect, madvise, msync */
+    case 91: R = l_munmap(a, b); break;                                 /* munmap */
+    case 125: case 219: case 144: R = 0; break;                         /* mprotect (pages stay writable), madvise, msync */
     case 163: R = -12; break;                                           /* mremap: glibc falls back to copy */
     case 243: R = l_set_tls(a); break;                                  /* set_thread_area */
     case 244: if (!uok(a, 16)) { R = -14; break; } ((uint32_t *)(uintptr_t)a)[1] = T[tcur].tls_base; R = 0; break;

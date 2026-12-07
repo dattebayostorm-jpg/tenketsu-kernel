@@ -21,6 +21,13 @@ jobs:
         run: bash tools/busybox.sh || true
       - name: Unix processes test (BusyBox shell - fork, exec, wait, pipes, signals, keyboard input)
         run: mkdir -p bbp && cp build/bb/busybox bbp/ && echo "Tenketsu USB test file" > bbp/readme.txt && python3 tools/bbtest.py tenketsu-kernel.iso bbp || true
+      - name: Dynamic linking test (ld-linux.so.2, libc, libm, libpthread)
+        run: |
+          mkdir -p dynroot
+          gcc -m32 -O2 -o dynroot/dynhello tools/linux/dynhello.c
+          gcc -m32 -O2 -o dynroot/dynmath tools/linux/dynmath.c -lm
+          gcc -m32 -O2 -pthread -o dynroot/dynthread tools/linux/dynthread.c
+          python3 tools/dyntest.py tenketsu-kernel.iso dynroot build/bb/busybox
       - name: Boot it in QEMU, use the desktop, record a video
         run: bash tools/demo.sh tenketsu-kernel.iso
       - name: USB keyboard and mouse test
