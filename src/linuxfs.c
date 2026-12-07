@@ -9,11 +9,12 @@
  *  - time: clock_gettime(64), clock_getres, gettimeofday, clock_nanosleep(64)
  *  - the rest of glibc's start-up: rt_sigaction/rt_sigprocmask (accepted, no signal delivery yet), set_robust_list,
  *    rseq (not supported - glibc copes), prlimit64, getrandom, sched_getaffinity, sysinfo, uid/gid calls
- * Not yet: fork/execve, pipes, sockets, signal delivery, reading the keyboard (stdin reads return end-of-file).
+ * Sockets (TCP clients, UDP, DNS): kind 6, system calls socketcall and 359-373. The desktop polls the
+ * card; a call that has to wait sleeps one tick and runs again.
  * munmap keeps the pages until the program exits.
  */
 #define LFDN 32
-typedef struct { uint8_t kind, dir; uint16_t acc; uint32_t flags, ino, clus, size, pos; } LFd;   /* kind: 0 free, 1 terminal, 2 TKFS, 3 FAT (/usb), 4 /dev/null, 5 pipe (ino = pipe number) */
+typedef struct { uint8_t kind, dir; uint16_t acc; uint32_t flags, ino, clus, size, pos; } LFd;   /* kind: 0 free, 1 terminal, 2 TKFS, 3 FAT (/usb), 4 /dev/null, 5 pipe (ino = pipe number), 6 socket (ino = socket number), 7 a small virtual file (/etc/hosts and friends) */
 /* process.c: keyboard input, pipes, the process system calls */
 static int tty_read(uint32_t buf, uint32_t n);
 static int pipe_read(LFd *f, uint32_t buf, uint32_t n);
@@ -23,8 +24,18 @@ static void fd_ref(LFd *f);
 static void fd_unref(LFd *f);
 static int tty_ioctl(uint32_t req, uint32_t arg);
 static int proc_sys(struct regs *r, int n);
+static int pipe_events(LFd *f);                    /* process.c: poll bits for a pipe */
+static int tty_events(void);
+static void sig_send(int o, int s);
+static int etc_text(int id, char *buf, int cap);   /* net.c: /etc/hosts, resolv.conf, ... */
+static int l_sock_read(LFd *f, uint32_t buf, uint32_t n);
+static int l_sock_write(LFd *f, uint32_t buf, uint32_t n);
+static int l_etc_read(LFd *f, uint32_t buf, uint32_t n);
 #define O_CLOEXEC_ 0x80000u
 static LFd lfd[NTASK][LFDN];                       /* one table per program (its main task's slot) */
+static uint8_t poll_on[NTASK];                     /* a poll() that is waiting: so a retry keeps the same deadline */
+static uint32_t poll_dead[NTASK], poll_ufds[NTASK], poll_nfds[NTASK];
+static int poll_to[NTASK];
 static char lcwd[NTASK][128];                      /* each program's own current folder */
 static uint32_t lin_files_opened, lin_mmaps, lin_rt0, lin_rng;
 
@@ -82,8 +93,19 @@ static int lpath(uint32_t ua, char *p) {
 static int is_usb(const char *p) { return p[0] == '/' && p[1] == 'u' && p[2] == 's' && p[3] == 'b' && (p[4] == 0 || p[4] == '/'); }
 /* what is at this path?  1 TKFS, 3 FAT, 4 /dev/null, 1x terminal; 0 = missing */
 typedef struct { int kind, dir; uint32_t ino, clus, size, mtime; } LObj;
+static int etc_id(const char *p) {
+    if (kstreq(p, "/etc/hosts")) return 1;
+    if (kstreq(p, "/etc/resolv.conf")) return 2;
+    if (kstreq(p, "/etc/nsswitch.conf")) return 3;
+    if (kstreq(p, "/etc/services")) return 4;
+    if (kstreq(p, "/etc/host.conf")) return 5;
+    if (kstreq(p, "/etc/protocols")) return 6;
+    return 0;
+}
 static int lfind(const char *p, LObj *o) {
     o->kind = 0; o->dir = 0; o->ino = o->clus = o->size = o->mtime = 0;
+    int eid = etc_id(p);
+    if (eid) { char tmp[480]; int n = etc_text(eid, tmp, 480); o->kind = 7; o->ino = (uint32_t)eid; o->size = n > 0 ? (uint32_t)n : 0; return 1; }
     if (kstreq(p, "/dev/null")) { o->kind = 4; return 1; }
     if (kstreq(p, "/dev/tty") || kstreq(p, "/dev/stdout") || kstreq(p, "/dev/stderr") || kstreq(p, "/dev/stdin")) { o->kind = 1; return 1; }
     if (is_usb(p)) {
@@ -100,6 +122,7 @@ static LFd *fdp(int fd) { if (fd < 0 || fd >= LFDN) return 0; LFd *f = &lfd[T[tc
 static int fd_new(int from) { LFd *t = lfd[T[tcur].owner]; for (int i = from; i < LFDN; i++) if (!t[i].kind) return i; return -24; }   /* EMFILE */
 static void lin_fds_init(int ti, const char *cwd) {
     for (int i = 0; i < LFDN; i++) lfd[ti][i].kind = 0;
+    poll_on[ti] = 0;
     for (int i = 0; i < 3; i++) { lfd[ti][i].kind = 1; lfd[ti][i].acc = 2; lfd[ti][i].dir = 0; lfd[ti][i].pos = 0; lfd[ti][i].flags = 2; }
     if (!cwd) cwd = cwd_path;
     scpy(lcwd[ti], cwd[0] == '/' ? cwd : "/", 128);
@@ -107,7 +130,7 @@ static void lin_fds_init(int ti, const char *cwd) {
 static void lput64(uint8_t *b, uint64_t v) { for (int i = 0; i < 8; i++) b[i] = (uint8_t)(v >> (8 * i)); }
 static void lput32(uint8_t *b, uint32_t v) { for (int i = 0; i < 4; i++) b[i] = (uint8_t)(v >> (8 * i)); }
 static void bzero_(uint8_t *b, uint32_t n) { for (uint32_t i = 0; i < n; i++) b[i] = 0; }
-static uint32_t lmode(const LObj *o) { return o->kind == 5 ? 0010600 : o->kind == 1 || o->kind == 4 ? 0020666 : o->dir ? 0040755 : 0100644; }
+static uint32_t lmode(const LObj *o) { return o->kind == 6 ? 0140666 : o->kind == 5 ? 0010600 : o->kind == 1 || o->kind == 4 ? 0020666 : o->dir ? 0040755 : 0100644; }
 /* struct stat64 (i386, 96 bytes) */
 static int fill_stat64(uint32_t ua, const LObj *o) {
     if (!uok(ua, 96)) return -14;
@@ -144,6 +167,8 @@ static int l_read(int fd, uint32_t buf, uint32_t n) {
     if (f->kind == 1) return tty_read(buf, n);                         /* the keyboard (process.c line discipline) */
     if (f->kind == 4) return 0;
     if (f->kind == 5) return pipe_read(f, buf, n);
+    if (f->kind == 6) return l_sock_read(f, buf, n);
+    if (f->kind == 7) return l_etc_read(f, buf, n);
     int r = 0;
     if (f->kind == 2) r = vfs_read(f->ino, f->pos, (void *)(uintptr_t)buf, n);
     else if (f->kind == 3) r = fat_read(f->clus, f->size, f->pos, (uint8_t *)(uintptr_t)buf, n);
@@ -157,6 +182,8 @@ static int l_write(int fd, uint32_t buf, uint32_t n) {
     if (f->kind == 1) { term_write((const char *)(uintptr_t)buf, n); return (int)n; }
     if (f->kind == 4) return (int)n;
     if (f->kind == 5) return pipe_write(f, buf, n);
+    if (f->kind == 6) return l_sock_write(f, buf, n);
+    if (f->kind == 7) return -30;
     if (f->kind != 2) return -30;                                     /* EROFS: the USB stick is read-only */
     if (f->flags & 0x400) f->pos = vfs_size(f->ino);                   /* O_APPEND */
     int r = vfs_write(f->ino, f->pos, (const void *)(uintptr_t)buf, n);
@@ -256,7 +283,7 @@ static int l_mmap(uint32_t addr, uint32_t len, uint32_t prot, uint32_t flags, in
     uint32_t L = (len + 0xFFF) & ~0xFFFu;
     Task *o = &T[T[tcur].owner];
     LFd *f = 0;
-    if (!(flags & 0x20)) { f = fdp(fd); if (!f || f->dir || (f->kind != 2 && f->kind != 3)) return -9; }
+    if (!(flags & 0x20)) { f = fdp(fd); if (!f || f->dir || (f->kind != 2 && f->kind != 3 && f->kind != 7)) return -9; }
     uint32_t a;
     if (flags & 0x10) {                                                 /* MAP_FIXED: exactly there, fresh zero pages */
         if ((addr & 0xFFF) || !uptr(addr, L)) return -22;
@@ -270,6 +297,10 @@ static int l_mmap(uint32_t addr, uint32_t len, uint32_t prot, uint32_t flags, in
     if (f) {                                                            /* private file map: a copy of the file */
         if (!uok(a, L)) return -12;
         if (f->kind == 2) vfs_read(f->ino, off, (void *)(uintptr_t)a, L);
+        else if (f->kind == 7) {
+            char tmp[480]; int n = etc_text((int)f->ino, tmp, 480);
+            if (n > 0 && off < (uint32_t)n) { uint32_t k = (uint32_t)n - off; if (k > L) k = L; kmemcpy((void *)(uintptr_t)a, tmp + off, k); }
+        }
         else fat_read(f->clus, f->size, off, (uint8_t *)(uintptr_t)a, L);
     }
     lin_mmaps++;
@@ -303,6 +334,245 @@ static int l_stat_path(uint32_t upath, uint32_t ua, int x, int dirfd, int flags)
     if (!lfind(p, &o)) return -2;
     return x ? fill_statx(ua, &o) : fill_stat64(ua, &o);
 }
+/* a socket call that cannot finish yet sleeps; a receive timer that ran out is EAGAIN and does not wait again */
+static int sock_wait(LFd *f, int err, int nb) {
+    if (err == -110) return -11;
+    if (err != -11) return err;
+    if (nb || (f->flags & 0x800u)) return -11;
+    if (sig_interrupt()) return -4;
+    return lblock();
+}
+static int l_etc_read(LFd *f, uint32_t buf, uint32_t n) {
+    char tmp[480]; int L = etc_text((int)f->ino, tmp, 480); if (L < 0) L = 0;
+    if (f->pos >= (uint32_t)L) return 0;
+    uint32_t k = (uint32_t)L - f->pos; if (k > n) k = n;
+    kmemcpy((void *)(uintptr_t)buf, tmp + f->pos, k); f->pos += k; return (int)k;
+}
+static int l_sock_read(LFd *f, uint32_t buf, uint32_t n) {
+    int nb = (f->flags & 0x800u) != 0;
+    int k = sock_recv((int)f->ino, (uint8_t *)(uintptr_t)buf, (int)n, 0, 0, 0, nb);
+    return sock_wait(f, k, nb);
+}
+static int l_sock_write(LFd *f, uint32_t buf, uint32_t n) {
+    int nb = (f->flags & 0x800u) != 0;
+    int k = sock_send((int)f->ino, (const uint8_t *)(uintptr_t)buf, (int)n);
+    if (k == -32) { sig_send(T[tcur].owner, 13); return -32; }   /* EPIPE, same as a pipe with no reader */
+    return sock_wait(f, k, nb);
+}
+/* sockaddr_in: family, port in network order, IPv4 in network order */
+static int rd_sin(uint32_t ua, uint32_t len, uint32_t *ip, int *port) {
+    if (len < 8) return -22;
+    uint32_t n = len < 16 ? len : 16; if (!uok(ua, n)) return -14;
+    const uint8_t *b = (const uint8_t *)(uintptr_t)ua;
+    int fam = (int)b[0] | ((int)b[1] << 8);
+    if (fam != 2) return -97;
+    *port = ((int)b[2] << 8) | b[3];
+    *ip = len >= 8 ? get32(b + 4) : 0;
+    return 0;
+}
+static int wr_sin(uint32_t ua, uint32_t alen, uint32_t ip, int port) {
+    if (alen && !uok(alen, 4)) return -14;
+    uint32_t cap = alen ? *(uint32_t *)(uintptr_t)alen : 0;
+    if (alen) *(uint32_t *)(uintptr_t)alen = 16;
+    if (!ua) return 0;
+    if (cap < 16) return 0;
+    if (!uok(ua, 16)) return -14;
+    uint8_t *b = (uint8_t *)(uintptr_t)ua; for (int i = 0; i < 16; i++) b[i] = 0;
+    b[0] = 2; b[2] = (uint8_t)(port >> 8); b[3] = (uint8_t)port; put32(b + 4, ip);
+    return 0;
+}
+static int l_sock_of(int fd, LFd **out) {
+    LFd *f = fdp(fd); if (!f) return -9; if (f->kind != 6) return -88; *out = f; return (int)f->ino;
+}
+static int l_socket(int domain, int type, int proto) {
+    int id = sock_create(domain, type, proto); if (id < 0) return id;
+    int fd = fd_new(0); if (fd < 0) { sock_release(id); return fd; }
+    LFd *f = &lfd[T[tcur].owner][fd];
+    f->kind = 6; f->dir = 0; f->acc = 2; f->ino = (uint32_t)id; f->clus = 0; f->size = 0; f->pos = 0;
+    f->flags = 2;                                        /* O_RDWR */
+    if (type & 0x800) f->flags |= 0x800u;                /* SOCK_NONBLOCK */
+    if (type & 0x80000) f->flags |= O_CLOEXEC_;
+    return fd;
+}
+static int l_bind(int fd, uint32_t addr, uint32_t len) {
+    LFd *f; int id = l_sock_of(fd, &f); if (id < 0) return id;
+    uint32_t ip; int port; int k = rd_sin(addr, len, &ip, &port); if (k < 0) return k;
+    return sock_bind_ip(id, ip, port);
+}
+static int l_connect(int fd, uint32_t addr, uint32_t len) {
+    LFd *f; int id = l_sock_of(fd, &f); if (id < 0) return id;
+    uint32_t ip; int port; int k = rd_sin(addr, len, &ip, &port); if (k < 0) return k;
+    k = sock_connect_ip(id, ip, port);
+    if (k == -115) {                                     /* handshake still going */
+        if (f->flags & 0x800u) return -115;              /* non-blocking: EINPROGRESS */
+        return sock_wait(f, -11, 0);
+    }
+    return k;
+}
+static int l_listen(int fd, int backlog) { LFd *f; int id = l_sock_of(fd, &f); if (id < 0) return id; return sock_listen(id, backlog); }
+static int l_accept(int fd, uint32_t addr, uint32_t alen, uint32_t flags) {
+    LFd *f; int id = l_sock_of(fd, &f); if (id < 0) return id;
+    int n = sock_take(id);
+    if (n == -11) {
+        int w = sock_wait(f, -11, (f->flags & 0x800u) != 0 || (flags & 0x800u) != 0);
+        if (w == -11 && ((f->flags & 0x800u) || (flags & 0x800))) return -11;
+        return w;
+    }
+    if (n < 0) return n;
+    int nfd = fd_new(0); if (nfd < 0) { sock_release(n); return nfd; }
+    LFd *d = &lfd[T[tcur].owner][nfd];
+    d->kind = 6; d->dir = 0; d->acc = 2; d->ino = (uint32_t)n; d->flags = 2;
+    if (flags & 0x800u) d->flags |= 0x800u;
+    if (flags & O_CLOEXEC_) d->flags |= O_CLOEXEC_;
+    if (addr || alen) { uint32_t ip; int port; if (!sock_getpeername(n, &ip, &port)) wr_sin(addr, alen, ip, port); }
+    return nfd;
+}
+static int l_sendto(int fd, uint32_t buf, uint32_t len, uint32_t flags, uint32_t addr, uint32_t alen) {
+    (void)flags;
+    LFd *f; int id = l_sock_of(fd, &f); if (id < 0) return id;
+    if (len && !uok(buf, len)) return -14;
+    int k;
+    if (addr && alen) {
+        uint32_t ip; int port; int e = rd_sin(addr, alen, &ip, &port); if (e < 0) return e;
+        k = sock_sendto(id, (const uint8_t *)(uintptr_t)buf, (int)len, ip, port);
+    } else k = sock_send(id, (const uint8_t *)(uintptr_t)buf, (int)len);
+    if (k == -32) { sig_send(T[tcur].owner, 13); return -32; }
+    return sock_wait(f, k, (f->flags & 0x800u) != 0 || (flags & 0x40u) != 0);
+}
+static int l_recvfrom(int fd, uint32_t buf, uint32_t len, uint32_t flags, uint32_t addr, uint32_t alen) {
+    LFd *f; int id = l_sock_of(fd, &f); if (id < 0) return id;
+    if (len && !uok(buf, len)) return -14;
+    uint32_t ip = 0; int port = 0;
+    int k = sock_recv(id, (uint8_t *)(uintptr_t)buf, (int)len, (int)flags, addr ? &ip : 0, addr ? &port : 0, (f->flags & 0x800u) != 0 || (flags & 0x40u) != 0);
+    if (k >= 0 && addr) wr_sin(addr, alen, ip, port);
+    return sock_wait(f, k, (f->flags & 0x800u) != 0 || (flags & 0x40u) != 0);
+}
+static int l_shutdown(int fd, int how) { LFd *f; int id = l_sock_of(fd, &f); if (id < 0) return id; return sock_shutdown_s(id, how); }
+static int l_getsockname(int fd, uint32_t addr, uint32_t alen) {
+    LFd *f; int id = l_sock_of(fd, &f); if (id < 0) return id;
+    uint32_t ip; int port; int k = sock_getsockname(id, &ip, &port); if (k < 0) return k;
+    return wr_sin(addr, alen, ip, port);
+}
+static int l_getpeername(int fd, uint32_t addr, uint32_t alen) {
+    LFd *f; int id = l_sock_of(fd, &f); if (id < 0) return id;
+    uint32_t ip; int port; int k = sock_getpeername(id, &ip, &port); if (k < 0) return k;
+    return wr_sin(addr, alen, ip, port);
+}
+static int l_setsockopt(int fd, int level, int opt, uint32_t val, uint32_t len) {
+    LFd *f; int id = l_sock_of(fd, &f); if (id < 0) return id;
+    if (len > 64) len = 64;
+    if (len && !uok(val, len)) return -14;
+    uint8_t tmp[64]; if (len) kmemcpy(tmp, (const void *)(uintptr_t)val, len);
+    return sock_setopt(id, level, opt, tmp, (int)len);
+}
+static int l_getsockopt(int fd, int level, int opt, uint32_t val, uint32_t alen) {
+    LFd *f; int id = l_sock_of(fd, &f); if (id < 0) return id;
+    if (!uok(alen, 4)) return -14;
+    uint32_t cap = *(uint32_t *)(uintptr_t)alen; if (cap > 64) cap = 64;
+    if (cap && !uok(val, cap)) return -14;
+    uint8_t tmp[64]; int out = 0;
+    int k = sock_getopt(id, level, opt, tmp, (int)cap, &out); if (k < 0) return k;
+    if (out > (int)cap) out = (int)cap;
+    if (out) kmemcpy((void *)(uintptr_t)val, tmp, (uint32_t)out);
+    *(uint32_t *)(uintptr_t)alen = (uint32_t)out; return 0;
+}
+static int msg_iov(uint32_t msg, uint32_t *iov, uint32_t *ni, uint32_t *name, uint32_t *nlen) {
+    if (!uok(msg, 28)) return -14;
+    const uint32_t *m = (const uint32_t *)(uintptr_t)msg;
+    *name = m[0]; *nlen = m[1]; *iov = m[2]; *ni = m[3];
+    if (*ni > 8) *ni = 8;
+    if (*ni && !uok(*iov, *ni * 8)) return -14;
+    return 0;
+}
+static int l_sendmsg(int fd, uint32_t msg, uint32_t flags) {
+    uint32_t iov, ni, name, nlen; int e = msg_iov(msg, &iov, &ni, &name, &nlen); if (e < 0) return e;
+    const uint32_t *iv = (const uint32_t *)(uintptr_t)iov; int total = 0;
+    for (uint32_t i = 0; i < ni; i++) {
+        if (!iv[i * 2 + 1]) continue;
+        int k = l_sendto(fd, iv[i * 2], iv[i * 2 + 1], flags, name, nlen);
+        if (k == LBLOCK) { if (total) { T[tcur].state = T_READY; T[tcur].in_block = 0; break; } return LBLOCK; }
+        if (k < 0) return total ? total : k;
+        total += k; if ((uint32_t)k < iv[i * 2 + 1]) break;
+    }
+    return total;
+}
+static int l_recvmsg(int fd, uint32_t msg, uint32_t flags) {
+    uint32_t iov, ni, name, nlen; int e = msg_iov(msg, &iov, &ni, &name, &nlen); if (e < 0) return e;
+    (void)nlen;
+    if (!ni) return 0;
+    const uint32_t *iv = (const uint32_t *)(uintptr_t)iov;
+    /* msg_namelen sits in the msghdr (a value, updated in place), 4 bytes after msg_name */
+    return l_recvfrom(fd, iv[0], iv[1], flags, name, name ? msg + 4 : 0);
+}
+static int uargs(uint32_t ua, uint32_t *o, int n) {
+    if (!uok(ua, (uint32_t)n * 4)) return 0;
+    const uint32_t *p = (const uint32_t *)(uintptr_t)ua;
+    for (int i = 0; i < n; i++) o[i] = p[i];
+    return 1;
+}
+static int l_socketcall(int call, uint32_t args) {
+    uint32_t v[6]; int need = 3;
+    if (call == 4 || call == 13) need = 2;
+    else if (call == 9 || call == 10 || call == 18) need = 4;
+    else if (call == 8 || call == 14 || call == 15) need = 5;
+    else if (call == 11 || call == 12) need = 6;
+    else if (call == 16 || call == 17) need = 3;
+    else if (call < 1 || call > 18) return -22;
+    if (!uargs(args, v, need)) return -14;
+    switch (call) {
+    case 1: return l_socket((int)v[0], (int)v[1], (int)v[2]);
+    case 2: return l_bind((int)v[0], v[1], v[2]);
+    case 3: return l_connect((int)v[0], v[1], v[2]);
+    case 4: return l_listen((int)v[0], (int)v[1]);
+    case 5: return l_accept((int)v[0], v[1], v[2], 0);
+    case 6: return l_getsockname((int)v[0], v[1], v[2]);
+    case 7: return l_getpeername((int)v[0], v[1], v[2]);
+    case 8: return -95;                                  /* socketpair: not two local ends */
+    case 9: return l_sendto((int)v[0], v[1], v[2], v[3], 0, 0);
+    case 10: return l_recvfrom((int)v[0], v[1], v[2], v[3], 0, 0);
+    case 11: return l_sendto((int)v[0], v[1], v[2], v[3], v[4], v[5]);
+    case 12: return l_recvfrom((int)v[0], v[1], v[2], v[3], v[4], v[5]);
+    case 13: return l_shutdown((int)v[0], (int)v[1]);
+    case 14: return l_setsockopt((int)v[0], (int)v[1], (int)v[2], v[3], v[4]);
+    case 15: return l_getsockopt((int)v[0], (int)v[1], (int)v[2], v[3], v[4]);
+    case 16: return l_sendmsg((int)v[0], v[1], v[2]);
+    case 17: return l_recvmsg((int)v[0], v[1], v[2]);
+    case 18: return l_accept((int)v[0], v[1], v[2], v[3]);
+    default: return -22;
+    }
+}
+static int fd_events(int fd) {
+    if (fd < 0) return 0;
+    LFd *f = fdp(fd); if (!f) return 0x20;               /* POLLNVAL */
+    if (f->kind == 6) return sock_events((int)f->ino);
+    if (f->kind == 5) return pipe_events(f);
+    if (f->kind == 1) return tty_events();
+    return 0x5;                                          /* a real file is always readable and writable */
+}
+static int l_poll(uint32_t ufds, uint32_t nfds, int timeout_ms) {
+    if (nfds > 32) return -22;
+    if (nfds && !uok(ufds, nfds * 8)) return -14;
+    int o = T[tcur].owner;
+    uint8_t *b = (uint8_t *)(uintptr_t)ufds;
+    int ready = 0;
+    for (uint32_t i = 0; i < nfds; i++) {
+        uint8_t *e = b + i * 8;
+        int fd = (int)((uint32_t)e[0] | ((uint32_t)e[1] << 8) | ((uint32_t)e[2] << 16) | ((uint32_t)e[3] << 24));
+        int want = (int)(int16_t)((uint32_t)e[4] | ((uint32_t)e[5] << 8));
+        int got = fd_events(fd);
+        int re = (fd < 0) ? 0 : (got & (want | 0x8 | 0x10 | 0x20));
+        e[6] = (uint8_t)re; e[7] = (uint8_t)(re >> 8);
+        if (re) ready++;
+    }
+    if (ready) { poll_on[o] = 0; return ready; }
+    if (!poll_on[o] || poll_ufds[o] != ufds || poll_nfds[o] != nfds || poll_to[o] != timeout_ms) {
+        poll_on[o] = 1; poll_ufds[o] = ufds; poll_nfds[o] = nfds; poll_to[o] = timeout_ms;
+        poll_dead[o] = timeout_ms < 0 ? 0xFFFFFFFFu : ticks + ((uint32_t)timeout_ms + 9) / 10;
+    }
+    if (poll_dead[o] != 0xFFFFFFFFu && (int32_t)(ticks - poll_dead[o]) >= 0) { poll_on[o] = 0; return 0; }
+    if (sig_interrupt()) { poll_on[o] = 0; return -4; }
+    return lblock();
+}
 /* the new system calls; returns 1 if handled (result in *ret) */
 static int lin_sys2(struct regs *r, int n, int *ret) {
     uint32_t a = (uint32_t)r->rbx, b = (uint32_t)r->rcx, c = (uint32_t)r->rdx, d = (uint32_t)r->rsi, e = (uint32_t)r->rdi, g = (uint32_t)r->rbp;
@@ -330,7 +600,7 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
     case 6: f = fdp((int)a); if (!f) { R = -9; break; } fd_unref(f); f->kind = 0; R = 0; break;
     case 19: case 140: {                                                /* lseek / _llseek */
         f = fdp((int)a); if (!f) { R = -9; break; }
-        if (f->kind == 1 || f->kind == 5) { R = -29; break; }            /* ESPIPE */
+        if (f->kind == 1 || f->kind == 5 || f->kind == 6) { R = -29; break; }   /* ESPIPE: terminal, pipe, socket */
         int64_t off = n == 19 ? (int64_t)(int32_t)b : (int64_t)(((uint64_t)b << 32) | c);
         int wh = (int)(n == 19 ? c : e);
         fd_obj(f, &o);
@@ -400,6 +670,12 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
     case 54: {                                                          /* ioctl */
         f = fdp((int)a); if (!f) { R = -9; break; }
         if (f->kind == 5 && b == 0x541B) { if (!uok(c, 4)) { R = -14; break; } *(uint32_t *)(uintptr_t)c = pipe_avail(f); R = 0; break; }   /* FIONREAD */
+        if (f->kind == 6 && b == 0x541B) { if (!uok(c, 4)) { R = -14; break; } *(uint32_t *)(uintptr_t)c = (uint32_t)sock_avail((int)f->ino); R = 0; break; }
+        if (f->kind == 6 && b == 0x5421) {                               /* FIONBIO: turn O_NONBLOCK on or off */
+            if (!uok(c, 4)) { R = -14; break; }
+            if (*(uint32_t *)(uintptr_t)c) f->flags |= 0x800u; else f->flags &= ~0x800u;
+            R = 0; break;
+        }
         if (f->kind != 1) { R = -25; break; }                            /* ENOTTY */
         if (b == 0x5413) { if (!uok(c, 8)) { R = -14; break; } uint16_t *w = (uint16_t *)(uintptr_t)c; w[0] = 24; w[1] = (uint16_t)out_width; w[2] = w[3] = 0; R = 0; }   /* TIOCGWINSZ */
         else R = tty_ioctl(b, c);                                       /* TCGETS / TCSETS / FIONREAD ... */
@@ -469,6 +745,65 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
         else R = -38;
         break; }
     case 435: R = -38; break;                                           /* clone3: glibc falls back to clone */
+    case 102: R = l_socketcall((int)a, b); break;                       /* socketcall: the i386 multiplexer glibc still uses */
+    case 359: R = l_socket((int)a, (int)b, (int)c); break;
+    case 360: R = -95; break;                                           /* socketpair */
+    case 361: R = l_bind((int)a, b, c); break;
+    case 362: R = l_connect((int)a, b, c); break;
+    case 363: R = l_listen((int)a, (int)b); break;
+    case 364: R = l_accept((int)a, b, c, d); break;                     /* accept4 */
+    case 365: R = l_getsockopt((int)a, (int)b, (int)c, d, e); break;
+    case 366: R = l_setsockopt((int)a, (int)b, (int)c, d, e); break;
+    case 367: R = l_getsockname((int)a, b, c); break;
+    case 368: R = l_getpeername((int)a, b, c); break;
+    case 369: R = l_sendto((int)a, b, c, d, e, g); break;
+    case 370: R = l_sendmsg((int)a, b, c); break;
+    case 371: R = l_recvfrom((int)a, b, c, d, e, g); break;
+    case 372: R = l_recvmsg((int)a, b, c); break;
+    case 373: R = l_shutdown((int)a, (int)b); break;
+    case 142: {                                                         /* _newselect(nfds, read, write, except, timeout) */
+        if (a > 1024) { R = -22; break; }
+        int tms = -1;
+        if (e) {
+            if (!uok(e, 8)) { R = -14; break; }
+            const uint32_t *tv = (const uint32_t *)(uintptr_t)e;
+            uint32_t sec = tv[0] > 2000000u ? 2000000u : tv[0];
+            tms = (int)(sec * 1000u + tv[1] / 1000u);
+        }
+        uint32_t bytes = a ? (a + 7) / 8 : 0; if (bytes > 128) bytes = 128;
+        if ((b && bytes && !uok(b, bytes)) || (c && bytes && !uok(c, bytes)) || (d && bytes && !uok(d, bytes))) { R = -14; break; }
+        uint8_t rb[128], wb[128]; for (int i = 0; i < 128; i++) rb[i] = wb[i] = 0;
+        int ready = 0;
+        for (uint32_t fd = 0; fd < a && bytes; fd++) {
+            uint32_t bi = fd >> 3, m = 1u << (fd & 7);
+            int want_r = b && (((uint8_t *)(uintptr_t)b)[bi] & m);
+            int want_w = c && (((uint8_t *)(uintptr_t)c)[bi] & m);
+            if (!want_r && !want_w) continue;
+            int got = fd_events((int)fd);
+            if (want_r && (got & 0x19)) { rb[bi] |= (uint8_t)m; ready++; }
+            if (want_w && (got & 0x4)) { wb[bi] |= (uint8_t)m; ready++; }
+        }
+        int ow = T[tcur].owner;
+        if (!ready && tms != 0) {
+            if (!poll_on[ow] || poll_ufds[ow] != b || poll_nfds[ow] != a || poll_to[ow] != tms) {
+                poll_on[ow] = 1; poll_ufds[ow] = b; poll_nfds[ow] = a; poll_to[ow] = tms;
+                poll_dead[ow] = tms < 0 ? 0xFFFFFFFFu : ticks + ((uint32_t)tms + 9) / 10;
+            }
+            if (!(poll_dead[ow] != 0xFFFFFFFFu && (int32_t)(ticks - poll_dead[ow]) >= 0)) {
+                if (sig_interrupt()) { poll_on[ow] = 0; R = -4; break; }
+                R = lblock(); break;
+            }
+        }
+        poll_on[ow] = 0;
+        if (b && bytes) { for (uint32_t i = 0; i < bytes; i++) ((uint8_t *)(uintptr_t)b)[i] = rb[i]; }
+        if (c && bytes) { for (uint32_t i = 0; i < bytes; i++) ((uint8_t *)(uintptr_t)c)[i] = wb[i]; }
+        if (d && bytes) { for (uint32_t i = 0; i < bytes; i++) ((uint8_t *)(uintptr_t)d)[i] = 0; }
+        R = ready; break; }
+    case 168: R = l_poll(a, b, (int)c); break;                          /* poll */
+    case 309: {                                                         /* ppoll(fds, nfds, timespec, sigmask, size) */
+        int tms = -1;
+        if (c) { if (!uok(c, 8)) { R = -14; break; } const uint32_t *ts = (const uint32_t *)(uintptr_t)c; tms = (int)(ts[0] * 1000u + ts[1] / 1000000u); if (tms < 0) tms = 0; }
+        R = l_poll(a, b, tms); break; }
     default: return 0;
     }
     *ret = R; return 1;

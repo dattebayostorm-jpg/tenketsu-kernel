@@ -11,7 +11,8 @@
  * Enough for BusyBox: its shell (ash) runs pipelines, redirections, background jobs and its 300+ commands.
  * Blocking calls (read on an empty pipe, wait4, sigsuspend) sleep a tick and run again (LBLOCK), or end with
  * EINTR when a signal is waiting - so a busy machine never gets stuck in the kernel.
- * Not yet: copy-on-write (fork copies every page now), job control (Ctrl+Z), poll/select on pipes, sockets.
+ * Sockets live in net.c (kind 6). poll/select covers pipes, the terminal and sockets.
+ * Not yet: copy-on-write (fork copies every page now), job control (Ctrl+Z).
  */
 static int gfx_sys(int n, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e);   /* gfx.c: windows for programs */
 static char lpexe[NTASK][128];                       /* each program's own file (for /proc/self/exe) */
@@ -43,8 +44,12 @@ typedef struct { uint8_t buf[PIPESZ]; uint32_t r, w; int readers, writers, used;
 static Pipe pipes[NPIPE];
 static uint32_t pipes_made;
 static uint32_t pipe_avail(LFd *f) { Pipe *p = &pipes[f->ino % NPIPE]; return p->w - p->r; }
-static void fd_ref(LFd *f) { if (f->kind == 5) { Pipe *p = &pipes[f->ino % NPIPE]; if ((f->acc & 3) == 1) p->writers++; else p->readers++; } }
+static void fd_ref(LFd *f) {
+    if (f->kind == 5) { Pipe *p = &pipes[f->ino % NPIPE]; if ((f->acc & 3) == 1) p->writers++; else p->readers++; }
+    if (f->kind == 6) sock_hold((int)f->ino);
+}
 static void fd_unref(LFd *f) {
+    if (f->kind == 6) { sock_release((int)f->ino); return; }
     if (f->kind != 5) return;
     Pipe *p = &pipes[f->ino % NPIPE];
     if ((f->acc & 3) == 1) { if (p->writers > 0) p->writers--; } else if (p->readers > 0) p->readers--;
@@ -81,6 +86,18 @@ static int pipe_write(LFd *f, uint32_t buf, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) p->buf[(p->w + i) % PIPESZ] = s[i];
     p->w += n; wake_blocked();
     return (int)n;
+}
+static int pipe_events(LFd *f) {                     /* poll: 1 readable, 4 writable, 8 error, 16 hangup */
+    Pipe *p = &pipes[f->ino % NPIPE];
+    if ((f->acc & 3) == 1) {                         /* the write end */
+        if (!p->readers) return 0x18;
+        if (p->w - p->r < PIPESZ) return 0x4;
+        return 0;
+    }
+    int ev = 0;
+    if (p->w != p->r || !p->writers) ev |= 0x1;      /* bytes waiting, or end of file */
+    if (!p->writers) ev |= 0x10;
+    return ev;
 }
 static int l_pipe(uint32_t ua, uint32_t flags) {
     if (!uok(ua, 8)) return -14;
@@ -175,6 +192,12 @@ static int tty_ioctl(uint32_t req, uint32_t arg) {
     if (req == 0x541B) { if (!uok(arg, 4)) return -14; *(uint32_t *)(uintptr_t)arg = tty_qw - tty_qr; return 0; }                /* FIONREAD */
     if (req == 0x540F || req == 0x5410) return -25;  /* TIOCGPGRP / TIOCSPGRP: no job control yet (shells turn it off) */
     return -25;
+}
+static int tty_events(void) {
+    tty_chk();
+    int ev = 0x4;                                    /* the screen always accepts output */
+    if (tty_qw != tty_qr || tty_eof) ev |= 0x1;
+    return ev;
 }
 
 /* ---------------------------------------------------------------- signals */

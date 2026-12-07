@@ -1,7 +1,9 @@
 /*
  * Tenketsu OS networking - written from scratch.
  *   PCI scan -> RTL8139 network card driver -> Ethernet -> ARP -> IPv4 -> ICMP (ping) / UDP (DHCP, DNS) / TCP -> HTTP
- * One TCP connection at a time, polled from the main loop (no IRQ needed). Included from desktop.c.
+ * The browser's own TCP is one connection at a time. Programs get their own sockets (a few TCP clients,
+ * UDP for DNS) which the desktop polls; a waiting program sleeps and retries (see linuxfs.c).
+ * Included from desktop.c.
  */
 static inline void outw(uint16_t p, uint16_t v) { __asm__ volatile("outw %0, %1" : : "a"(v), "Nd"(p)); }
 static inline void outl(uint16_t p, uint32_t v) { __asm__ volatile("outl %0, %1" : : "a"(v), "Nd"(p)); }
@@ -248,6 +250,8 @@ static int tst; static uint32_t t_rip; static int t_rport, t_lport = 40000;
 static uint32_t snd_nxt, rcv_nxt;
 static uint8_t *tbuf_in; static uint32_t tin_len, tin_cap;
 static uint8_t tseg[1600];
+static void sock_tcp_input(uint32_t src, const uint8_t *t, int len);   /* program sockets, defined below */
+static void sock_udp_input(uint32_t src, int sport, int dport, const uint8_t *data, int len);
 static void tcp_send(int flags, const uint8_t *data, int len) {
     uint8_t *t = tseg;
     put16(t, (uint32_t)t_lport); put16(t + 2, (uint32_t)t_rport); put32(t + 4, snd_nxt); put32(t + 8, rcv_nxt);
@@ -263,7 +267,10 @@ static void tcp_send(int flags, const uint8_t *data, int len) {
 #define TF_PSH 8
 #define TF_ACK 16
 static void tcp_recv(uint32_t src, const uint8_t *t, int len) {
-    if (src != t_rip || (int)get16(t) != t_rport || (int)get16(t + 2) != t_lport || tst == T_CLOSED) return;
+    if (src != t_rip || (int)get16(t) != t_rport || (int)get16(t + 2) != t_lport || tst == T_CLOSED) {
+        sock_tcp_input(src, t, len);                                 /* not the browser's connection: a program's socket */
+        return;
+    }
     int hl = (t[12] >> 4) * 4, fl = t[13]; uint32_t seq = get32(t + 4), ack = get32(t + 8);
     const uint8_t *data = t + hl; int dl = len - hl; if (dl < 0) return;
     if (fl & TF_RST) { tst = T_RESET; return; }
@@ -291,8 +298,11 @@ static void ip_recv(const uint8_t *p, int len) {
     const uint8_t *d = p + hl; int dl = len - hl; if (dl < 0) return;
     if (proto == 1) { if (dl >= 8 && d[0] == 0) ping_ok = 1; else if (dl >= 8 && d[0] == 8 && myip) { static uint8_t r[1500]; if (dl > 1400) dl = 1400; kmemcpy(r, d, (uint32_t)dl); r[0] = 0; put16(r + 2, 0); put16(r + 2, csum_fin(csum_add(0, r, dl))); ip_send(src, 1, r, dl); } }
     else if (proto == 17 && dl >= 8) {
-        int dport = (int)get16(d + 2), ul = (int)get16(d + 4) - 8; if (ul > dl - 8) ul = dl - 8;
-        if (dport == 68) dhcp_recv(d + 8, ul); else if (dport == 5353 || dport == 53000) dns_recv(d + 8, ul);
+        int sport = (int)get16(d), dport = (int)get16(d + 2), ul = (int)get16(d + 4) - 8;
+        if (ul > dl - 8) ul = dl - 8; if (ul < 0) ul = 0;
+        if (dport == 68) dhcp_recv(d + 8, ul);
+        else if (dport == 5353 || dport == 53000) dns_recv(d + 8, ul);   /* the kernel's own DNS, source port 53000 */
+        else sock_udp_input(src, sport, dport, d + 8, ul);
     } else if (proto == 6 && dl >= 20) tcp_recv(src, d, dl);
 }
 static void net_frame(const uint8_t *f, int fl) {
@@ -408,3 +418,405 @@ static void tcp_close(void) { if (tst == T_EST) tcp_send(TF_RST | TF_ACK, 0, 0);
 static void ser_putc(char c) { for (int i = 0; i < 100000 && !(inb(0x3FD) & 0x20); i++) ; outb(0x3F8, (uint8_t)c); }
 static void dbg(const char *s) { while (*s) ser_putc(*s++); }
 static void dbgn(const char *s, uint32_t v) { dbg(s); char b[12]; num_str(v, b); dbg(b); dbg("\n"); }
+
+/* ------------------------------------------------------------------ sockets for programs
+ * A handful of TCP clients and UDP sockets, separate from the browser's one connection above.
+ * The desktop calls sock_tick() every frame (that is where the card is polled). A program that
+ * must wait goes to sleep and runs the same system call again; it never spins inside the call.
+ */
+static void wake_blocked(void);
+#define NSOCK 8
+#define SOCKRX 8192
+#define UDPN 4
+#define UDPSZ 512
+enum { SK_STREAM = 1, SK_DGRAM = 2 };
+enum { SS_NONE, SS_SYN, SS_CONN, SS_LISTEN, SS_FAIL };
+typedef struct {
+    uint8_t used, type, state, fin_recv, fin_sent, bound;
+    int refs, err, rcv_ticks;
+    uint32_t lip, rip, snd_nxt, rcv_nxt, syn_time, wait_t;
+    int lport, rport, syn_tries, un, ur, qn;
+    uint8_t rx[SOCKRX];
+    uint32_t rx_len;
+    uint8_t uq[UDPN][UDPSZ];
+    uint16_t ulen[UDPN], uport[UDPN];
+    uint32_t uip[UDPN];
+    int q[4];
+} Sock;
+static Sock socks[NSOCK];
+static int sock_note;                                   /* something a waiting program should look at again */
+static int sock_eph_next = 20000;
+
+static void sock_zero(Sock *s) { uint8_t *b = (uint8_t *)s; for (uint32_t i = 0; i < sizeof(Sock); i++) b[i] = 0; }
+static int sock_slot(void) {
+    for (int i = 0; i < NSOCK; i++) if (!socks[i].used) { sock_zero(&socks[i]); socks[i].used = 1; socks[i].refs = 1; return i; }
+    return -105;                                        /* ENOBUFS */
+}
+static Sock *sock_p(int id) { if (id < 0 || id >= NSOCK || !socks[id].used) return 0; return &socks[id]; }
+static int sock_eph(void) {
+    for (int t = 0; t < 800; t++) {
+        int p = sock_eph_next++; if (sock_eph_next > 39000) sock_eph_next = 20000;
+        int busy = (p == t_lport);
+        for (int i = 0; i < NSOCK && !busy; i++) if (socks[i].used && socks[i].lport == p) busy = 1;
+        if (!busy) return p;
+    }
+    return 0;
+}
+static int sock_port_busy(int port, int except) {
+    if (port == t_lport && tst != T_CLOSED) return 1;
+    for (int i = 0; i < NSOCK; i++) if (i != except && socks[i].used && socks[i].lport == port) return 1;
+    return 0;
+}
+/* one TCP segment from a program socket. Returns 1 if the card took it. */
+static int sock_tcp_send(Sock *s, int flags, const uint8_t *data, int len) {
+    if (!net_up || !myip || !s->rip || !s->lport || !s->rport) return 0;
+    if (len < 0) len = 0;
+    if (len > 1360) len = 1360;
+    uint8_t t[1500];
+    put16(t, (uint32_t)s->lport); put16(t + 2, (uint32_t)s->rport);
+    put32(t + 4, s->snd_nxt); put32(t + 8, s->rcv_nxt);
+    t[12] = 5 << 4; t[13] = (uint8_t)flags;
+    uint32_t win = SOCKRX - s->rx_len; if (win > 65535) win = 65535;
+    put16(t + 14, win); put16(t + 16, 0); put16(t + 18, 0);
+    if (len) kmemcpy(t + 20, data, (uint32_t)len);
+    uint8_t ph[12]; put32(ph, myip); put32(ph + 4, s->rip); ph[8] = 0; ph[9] = 6; put16(ph + 10, (uint32_t)(20 + len));
+    put16(t + 16, csum_fin(csum_add(csum_add(0, ph, 12), t, 20 + len)));
+    return ip_send(s->rip, 6, t, 20 + len);
+}
+static int sock_udp_send(uint32_t dst, int sport, int dport, const uint8_t *data, int len) {
+    if (!net_up || !myip || !dst || !sport || !dport) return 0;
+    if (len < 0 || len > 1400) return 0;
+    uint8_t u[1500];
+    put16(u, (uint32_t)sport); put16(u + 2, (uint32_t)dport); put16(u + 4, (uint32_t)(8 + len)); put16(u + 6, 0);
+    if (len) kmemcpy(u + 8, data, (uint32_t)len);
+    uint8_t ph[12]; put32(ph, myip); put32(ph + 4, dst); ph[8] = 0; ph[9] = 17; put16(ph + 10, (uint32_t)(8 + len));
+    uint16_t c = csum_fin(csum_add(csum_add(0, ph, 12), u, 8 + len)); if (!c) c = 0xFFFF;
+    put16(u + 6, c);
+    return ip_send(dst, 17, u, 8 + len);
+}
+static int sock_prepare(void) {
+    if (!net_up) net_init();
+    if (!net_up || !myip) return -101;                   /* ENETUNREACH */
+    return 0;
+}
+static void sock_hold(int id) { Sock *s = sock_p(id); if (s) s->refs++; }
+static void sock_release(int id);
+static void sock_accept_syn(Sock *lst, uint32_t src, int sport, uint32_t seq) {
+    if (lst->qn >= 4) return;
+    int id = sock_slot(); if (id < 0) return;
+    Sock *c = &socks[id];
+    c->type = SK_STREAM; c->state = SS_CONN; c->refs = 1;
+    c->lip = myip; c->rip = src; c->lport = lst->lport; c->rport = sport;
+    c->rcv_nxt = seq + 1; c->snd_nxt = (ticks * 2654435761u) | 1u;
+    if (!sock_tcp_send(c, TF_SYN | TF_ACK, 0, 0)) { c->used = 0; return; }
+    c->snd_nxt += 1;
+    lst->q[lst->qn++] = id; sock_note = 1;
+    dbg("sock: incoming connection\n");
+}
+static void sock_tcp_input(uint32_t src, const uint8_t *t, int len) {
+    if (len < 20) return;
+    int hl = (t[12] >> 4) * 4; if (hl < 20 || hl > len) return;
+    int sport = (int)get16(t), dport = (int)get16(t + 2), fl = t[13];
+    uint32_t seq = get32(t + 4), ack = get32(t + 8);
+    const uint8_t *data = t + hl; int dl = len - hl; if (dl < 0) return;
+    Sock *s = 0, *lst = 0;
+    for (int i = 0; i < NSOCK; i++) {
+        Sock *c = &socks[i];
+        if (!c->used || c->type != SK_STREAM || c->lport != dport) continue;
+        if (c->state == SS_LISTEN) { lst = c; continue; }
+        if (c->rip == src && c->rport == sport && (c->state == SS_SYN || c->state == SS_CONN)) { s = c; break; }
+    }
+    if (!s && lst && (fl & TF_SYN) && !(fl & TF_ACK)) { sock_accept_syn(lst, src, sport, seq); return; }
+    if (!s) return;
+    if (fl & TF_RST) {
+        int was = s->state; s->state = SS_FAIL; s->err = was == SS_SYN ? 111 : 104; sock_note = 1;
+        dbg("sock: reset\n"); return;
+    }
+    if (s->state == SS_SYN) {
+        if ((fl & (TF_SYN | TF_ACK)) == (TF_SYN | TF_ACK) && ack == s->snd_nxt + 1) {
+            s->rcv_nxt = seq + 1; s->snd_nxt = ack; s->state = SS_CONN;
+            sock_tcp_send(s, TF_ACK, 0, 0); sock_note = 1;
+            dbg("sock: connected\n");
+        }
+        return;
+    }
+    if (s->state != SS_CONN) return;
+    if ((fl & TF_SYN) && seq + 1 == s->rcv_nxt) {       /* the server repeated its SYN-ACK: answer again */
+        uint32_t save = s->snd_nxt; s->snd_nxt = save - 1; sock_tcp_send(s, TF_SYN | TF_ACK, 0, 0); s->snd_nxt = save; return;
+    }
+    int fin_ok = 0;
+    if (dl > 0 && seq == s->rcv_nxt) {
+        if (s->rx_len + (uint32_t)dl <= SOCKRX) {
+            kmemcpy(s->rx + s->rx_len, data, (uint32_t)dl);
+            s->rx_len += (uint32_t)dl; s->rcv_nxt += (uint32_t)dl; sock_note = 1; fin_ok = 1;
+        }
+    } else if (dl == 0 || seq + (uint32_t)dl <= s->rcv_nxt) fin_ok = 1;
+    if ((fl & TF_FIN) && fin_ok && !s->fin_recv && seq + (uint32_t)dl == s->rcv_nxt) {
+        s->rcv_nxt++; s->fin_recv = 1; sock_note = 1;
+    }
+    sock_tcp_send(s, TF_ACK, 0, 0);
+}
+static void sock_uq_push(Sock *s, uint32_t ip, int port, const uint8_t *d, int len) {
+    if (s->un >= UDPN || len < 0) return;
+    if (len > UDPSZ) len = UDPSZ;
+    int i = (s->ur + s->un) % UDPN;
+    if (len) kmemcpy(s->uq[i], d, (uint32_t)len);
+    s->ulen[i] = (uint16_t)len; s->uport[i] = (uint16_t)port; s->uip[i] = ip; s->un++; sock_note = 1;
+}
+static void sock_udp_input(uint32_t src, int sport, int dport, const uint8_t *data, int len) {
+    for (int i = 0; i < NSOCK; i++) {
+        Sock *s = &socks[i];
+        if (!s->used || s->type != SK_DGRAM || s->lport != dport) continue;
+        if (s->rport && (s->rip != src || s->rport != sport)) continue;   /* connected UDP: only that peer */
+        sock_uq_push(s, src, sport, data, len); return;
+    }
+}
+static int sock_create(int domain, int type, int proto) {
+    int ty = type & 0xFF;
+    if (domain != 2) return -97;                         /* EAFNOSUPPORT: IPv4 only */
+    if (ty != SK_STREAM && ty != SK_DGRAM) return -94;
+    if (proto && ty == SK_STREAM && proto != 6) return -93;
+    if (proto && ty == SK_DGRAM && proto != 17) return -93;
+    int up = sock_prepare(); if (up < 0) return up;
+    int id = sock_slot(); if (id < 0) return id;
+    socks[id].type = (uint8_t)ty; socks[id].state = SS_NONE;
+    dbg(ty == SK_STREAM ? "sock: new tcp\n" : "sock: new udp\n");
+    return id;
+}
+static void sock_release(int id) {
+    Sock *s = sock_p(id); if (!s) return;
+    if (s->refs > 0) s->refs--;
+    if (s->refs > 0) return;
+    if (s->type == SK_STREAM && s->state == SS_CONN && !s->fin_sent) { sock_tcp_send(s, TF_FIN | TF_ACK, 0, 0); s->fin_sent = 1; }
+    else if (s->type == SK_STREAM && s->state == SS_SYN) sock_tcp_send(s, TF_RST | TF_ACK, 0, 0);
+    if (s->state == SS_LISTEN) { for (int i = 0; i < s->qn; i++) { socks[s->q[i]].refs = 1; sock_release(s->q[i]); } }
+    s->used = 0;
+}
+static int sock_bind_ip(int id, uint32_t ip, int port) {
+    Sock *s = sock_p(id); if (!s) return -9;
+    if (s->bound) return -22;
+    if (port < 0 || port > 65535) return -22;
+    if (!port) { port = sock_eph(); if (!port) return -105; }
+    else if (sock_port_busy(port, id)) return -98;       /* EADDRINUSE */
+    s->lip = ip; s->lport = port; s->bound = 1; return 0;
+}
+static int sock_connect_ip(int id, uint32_t ip, int port) {
+    Sock *s = sock_p(id); if (!s) return -9;
+    if (port <= 0 || port > 65535 || !ip) return -22;
+    if (s->type == SK_DGRAM) {                           /* UDP connect only remembers the peer */
+        if (!s->lport) { int p = sock_eph(); if (!p) return -105; s->lport = p; }
+        s->rip = ip; s->rport = port; s->state = SS_CONN; s->lip = myip; return 0;
+    }
+    if (s->state == SS_LISTEN) return -22;
+    if (s->state == SS_CONN) return 0;                   /* the call ran again after the handshake finished */
+    if (s->state == SS_SYN) return -115;                 /* EINPROGRESS: still waiting */
+    if (s->state == SS_FAIL) return -s->err;
+    if (!s->lport) { int p = sock_eph(); if (!p) return -105; s->lport = p; }
+    s->lip = myip; s->rip = ip; s->rport = port;
+    s->snd_nxt = (ticks * 2654435761u) | 1u; s->rcv_nxt = 0; s->rx_len = 0; s->fin_recv = s->fin_sent = 0;
+    s->state = SS_SYN; s->syn_tries = 1; s->syn_time = ticks; s->err = 0;
+    { char b[24]; ip_str(ip, b); dbg("sock: connect "); dbg(b); dbgn(" port ", (uint32_t)port); }
+    if (!sock_tcp_send(s, TF_SYN, 0, 0)) { s->syn_time = ticks - 100; }   /* ARP not ready: the desktop tick retries */
+    for (int i = 0; i < 4; i++) net_poll();              /* a fast reply can finish the call on the spot */
+    if (s->state == SS_CONN) return 0;
+    if (s->state == SS_FAIL) return -s->err;
+    return -115;
+}
+static int sock_listen(int id, int backlog) {
+    Sock *s = sock_p(id); if (!s) return -9;
+    if (s->type != SK_STREAM) return -95;
+    if (!s->bound || !s->lport) return -22;
+    (void)backlog; s->state = SS_LISTEN; s->qn = 0; return 0;
+}
+static int sock_take(int id) {                           /* accept: id of a new socket, -11 if none yet, or an error */
+    Sock *s = sock_p(id); if (!s) return -9;
+    if (s->state != SS_LISTEN) return -22;
+    if (!s->qn) return -11;
+    int n = s->q[0]; for (int i = 1; i < s->qn; i++) s->q[i - 1] = s->q[i]; s->qn--;
+    return n;
+}
+static int sock_send(int id, const uint8_t *p, int n) {
+    Sock *s = sock_p(id); if (!s) return -9;
+    if (n < 0) return -22;
+    if (!n) return 0;
+    if (s->type == SK_DGRAM) {
+        if (s->state != SS_CONN || !s->rip) return -89;  /* EDESTADDRREQ */
+        if (n > 1400) return -90;
+        if (!sock_udp_send(s->rip, s->lport, s->rport, p, n)) return -11;
+        return n;
+    }
+    if (s->state == SS_SYN) return -11;
+    if (s->state == SS_FAIL) return s->err == 104 ? -104 : -32;
+    if (s->state != SS_CONN) return -107;
+    if (s->fin_sent) return -32;
+    if (n > 1360) n = 1360;
+    if (!sock_tcp_send(s, TF_PSH | TF_ACK, p, n)) return -11;
+    s->snd_nxt += (uint32_t)n;
+    return n;
+}
+static int sock_sendto(int id, const uint8_t *p, int n, uint32_t ip, int port) {
+    Sock *s = sock_p(id); if (!s) return -9;
+    if (s->type == SK_STREAM) return sock_send(id, p, n);   /* address on a tcp socket is ignored by Linux when connected */
+    if (n < 0) return -22;
+    if (!n) return 0;
+    if (n > 1400) return -90;
+    if (!ip || port <= 0 || port > 65535) return -22;
+    if (!s->lport) { int lp = sock_eph(); if (!lp) return -105; s->lport = lp; s->bound = 1; s->lip = myip; }
+    if (!sock_udp_send(ip, s->lport, port, p, n)) return -11;
+    return n;
+}
+static int sock_recv(int id, uint8_t *p, int n, int flags, uint32_t *from_ip, int *from_port, int nb) {
+    Sock *s = sock_p(id); if (!s) return -9;
+    if (n < 0) return -22;
+    if (from_ip) *from_ip = 0;
+    if (from_port) *from_port = 0;
+    if (s->type == SK_DGRAM) {
+        if (!s->un) {
+            if (s->state == SS_FAIL) return -s->err;
+            if (nb) return -11;
+            if (s->rcv_ticks < 0) return -110;
+            if (!s->wait_t) s->wait_t = ticks ? ticks : 1;
+            if (s->rcv_ticks && (int32_t)(ticks - s->wait_t) >= s->rcv_ticks) { s->wait_t = 0; return -110; }
+            return -11;
+        }
+        s->wait_t = 0;
+        int i = s->ur % UDPN;
+        int L = s->ulen[i]; if (L > n) L = n;
+        if (L && p) kmemcpy(p, s->uq[i], (uint32_t)L);
+        if (from_ip) *from_ip = s->uip[i];
+        if (from_port) *from_port = s->uport[i];
+        if (!(flags & 2)) { s->ur = (s->ur + 1) % UDPN; s->un--; }   /* MSG_PEEK keeps it */
+        return L;
+    }
+    if (s->rx_len) {
+        s->wait_t = 0;
+        uint32_t L = s->rx_len; if ((uint32_t)n < L) L = (uint32_t)n;
+        if (L && p) kmemcpy(p, s->rx, L);
+        if (!(flags & 2)) {
+            uint32_t rest = s->rx_len - L;
+            for (uint32_t k = 0; k < rest; k++) s->rx[k] = s->rx[L + k];
+            s->rx_len = rest;
+            if (s->state == SS_CONN) sock_tcp_send(s, TF_ACK, 0, 0);   /* tell the server the window moved */
+        }
+        return (int)L;
+    }
+    if (s->fin_recv) return 0;
+    if (s->state == SS_FAIL) return -s->err;
+    if (s->state != SS_CONN && s->state != SS_SYN) return -107;
+    if (nb) return -11;
+    if (s->rcv_ticks < 0) return -110;
+    if (!s->wait_t) s->wait_t = ticks ? ticks : 1;
+    if (s->rcv_ticks && (int32_t)(ticks - s->wait_t) >= s->rcv_ticks) { s->wait_t = 0; return -110; }
+    return -11;
+}
+static int sock_shutdown_s(int id, int how) {
+    Sock *s = sock_p(id); if (!s) return -9;
+    if (how < 0 || how > 2) return -22;
+    if (s->type == SK_STREAM && (how == 1 || how == 2) && s->state == SS_CONN && !s->fin_sent) {
+        sock_tcp_send(s, TF_FIN | TF_ACK, 0, 0); s->snd_nxt++; s->fin_sent = 1;
+    }
+    if (how == 0 || how == 2) s->fin_recv = 1;           /* further reads see end of file */
+    return 0;
+}
+static int sock_getsockname(int id, uint32_t *ip, int *port) {
+    Sock *s = sock_p(id); if (!s) return -9;
+    *ip = s->lip ? s->lip : myip; *port = s->lport; return 0;
+}
+static int sock_getpeername(int id, uint32_t *ip, int *port) {
+    Sock *s = sock_p(id); if (!s) return -9;
+    if (s->state != SS_CONN || !s->rip) return -107;
+    *ip = s->rip; *port = s->rport; return 0;
+}
+static int sock_avail(int id) {
+    Sock *s = sock_p(id); if (!s) return 0;
+    if (s->type == SK_DGRAM) return s->un ? s->ulen[s->ur % UDPN] : 0;
+    return (int)s->rx_len;
+}
+static int sock_events(int id) {
+    Sock *s = sock_p(id); if (!s) return 0x20;           /* POLLNVAL */
+    int ev = 0;
+    if (s->state == SS_FAIL) ev |= 0x8;                  /* POLLERR */
+    if (s->type == SK_DGRAM) { ev |= 0x4; if (s->un) ev |= 0x1; return ev; }
+    if (s->state == SS_LISTEN) { if (s->qn) ev |= 0x1; return ev; }
+    if (s->state == SS_CONN) {
+        ev |= 0x4;                                       /* POLLOUT */
+        if (s->rx_len || s->fin_recv) ev |= 0x1;         /* POLLIN */
+        if (s->fin_recv && !s->rx_len) ev |= 0x10;       /* POLLHUP */
+    }
+    return ev;
+}
+static int sock_setopt(int id, int level, int opt, const uint8_t *v, int len) {
+    Sock *s = sock_p(id); if (!s) return -9;
+    (void)level;
+    if (opt == 20 || opt == 21) {                        /* SO_RCVTIMEO / SO_SNDTIMEO (snd is accepted, rcv is real) */
+        int sec = 0, usec = 0;
+        if (len >= 16) { sec = (int)(v[0] | (v[1] << 8) | (v[2] << 16) | (v[3] << 24)); usec = (int)(v[8] | (v[9] << 8) | (v[10] << 16) | (v[11] << 24)); }
+        else if (len >= 8) { sec = (int)(v[0] | (v[1] << 8) | (v[2] << 16) | (v[3] << 24)); usec = (int)(v[4] | (v[5] << 8) | (v[6] << 16) | (v[7] << 24)); }
+        else return -22;
+        if (sec < 0) sec = 0; if (usec < 0) usec = 0;
+        if (opt == 20) {
+            if (!sec && !usec) s->rcv_ticks = -1;        /* zero means "do not wait" */
+            else { s->rcv_ticks = sec * 100 + (usec + 9999) / 10000; if (!s->rcv_ticks) s->rcv_ticks = 1; }
+        }
+        return 0;
+    }
+    return 0;                                            /* REUSEADDR, KEEPALIVE, NODELAY, buffers: nothing to do */
+}
+static int sock_getopt(int id, int level, int opt, uint8_t *v, int cap, int *outlen) {
+    Sock *s = sock_p(id); if (!s) return -9;
+    (void)level;
+    if (opt == 3) {                                      /* SO_TYPE */
+        if (cap < 4) return -22;
+        v[0] = s->type; v[1] = v[2] = v[3] = 0; *outlen = 4; return 0;
+    }
+    if (opt == 4) {                                      /* SO_ERROR, cleared once read */
+        if (cap < 4) return -22;
+        int e = s->err; s->err = 0; if (s->state == SS_FAIL) s->state = SS_NONE;
+        v[0] = (uint8_t)e; v[1] = (uint8_t)(e >> 8); v[2] = (uint8_t)(e >> 16); v[3] = (uint8_t)(e >> 24);
+        *outlen = 4; return 0;
+    }
+    if (opt == 7 || opt == 8) {                          /* SO_SNDBUF / SO_RCVBUF */
+        if (cap < 4) return -22;
+        uint32_t n = opt == 8 ? SOCKRX : 16384; v[0] = (uint8_t)n; v[1] = (uint8_t)(n >> 8); v[2] = (uint8_t)(n >> 16); v[3] = 0;
+        *outlen = 4; return 0;
+    }
+    return -92;                                          /* ENOPROTOOPT */
+}
+static void sock_tick(void) {
+    int any = 0; for (int i = 0; i < NSOCK; i++) if (socks[i].used) any = 1;
+    if (!any || !net_up) { sock_note = 0; return; }
+    net_poll();
+    for (int i = 0; i < NSOCK; i++) {
+        Sock *s = &socks[i];
+        if (!s->used || s->state != SS_SYN) continue;
+        if ((int32_t)(ticks - s->syn_time) < 100) continue;
+        if (s->syn_tries >= 5) { s->state = SS_FAIL; s->err = 110; sock_note = 1; dbg("sock: timed out\n"); continue; }
+        sock_tcp_send(s, TF_SYN, 0, 0); s->syn_tries++; s->syn_time = ticks;
+    }
+    if (sock_note) { sock_note = 0; wake_blocked(); }
+}
+/* small files glibc and BusyBox read before they open a socket (/etc/hosts holds example.com) */
+static char etc_cache[8][480];
+static int etc_len[8], etc_ok[8];
+static int etc_text(int id, char *buf, int cap) {
+    if (id < 1 || id > 6 || cap < 2) { if (cap > 0) buf[0] = 0; return 0; }
+    if (!etc_ok[id]) {
+        char *t = etc_cache[id]; t[0] = 0;
+        if (id == 1) {
+            if (!net_up) net_init();
+            scpy(t, "127.0.0.1 localhost\n", 480);
+            uint32_t ip = net_up ? dns_resolve("example.com") : 0;
+            if (ip) { char b[24]; ip_str(ip, b); scat(t, b); scat(t, " example.com\n"); dbg("sock: example.com is "); dbg(b); dbg("\n"); }
+            else dbg("sock: example.com lookup failed\n");
+        } else if (id == 2) {
+            if (!net_up) net_init();
+            uint32_t ip = dnsip ? dnsip : 0x0A000203u; char b[24]; ip_str(ip, b);
+            scpy(t, "nameserver ", 480); scat(t, b); scat(t, "\n");
+        } else if (id == 3) scpy(t, "passwd: files\ngroup: files\nhosts: files\nnetworks: files\nprotocols: files\nservices: files\n", 480);
+        else if (id == 4) scpy(t, "http 80/tcp www\ndomain 53/tcp\ndomain 53/udp\nhttps 443/tcp\n", 480);
+        else if (id == 5) scpy(t, "order hosts,bind\nmulti on\n", 480);
+        else scpy(t, "ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\n", 480);
+        etc_len[id] = (int)kstrlen(t); etc_ok[id] = 1;
+    }
+    scpy(buf, etc_cache[id], cap); return etc_len[id];
+}

@@ -17,7 +17,7 @@ print(subprocess.run(["mdir", "-i", "/tmp/bfat.img", "::/"], capture_output=True
 q = subprocess.Popen(["qemu-system-x86_64", "-cdrom", iso, "-drive", "file=/tmp/bdisk.img,format=raw,if=ide,index=0",
     "-drive", "file=/tmp/bfat.img,format=raw,if=ide,index=1", "-boot", "d",
     "-m", "512", "-vga", "std", "-display", "none", "-serial", "file:/tmp/bserial2.log", "-rtc", "base=localtime",
-    "-qmp", "unix:/tmp/b.sock,server,nowait"])
+    "-nic", "user,model=rtl8139", "-qmp", "unix:/tmp/b.sock,server,nowait"])
 for _ in range(100):
     if os.path.exists("/tmp/b.sock"): break
     time.sleep(0.1)
@@ -83,11 +83,15 @@ typ("sleep 30\n"); time.sleep(2.5); combo("ctrl", "c"); time.sleep(1.5)
 typ("echo BB-INT-OK\n"); res["Ctrl+C"] = wait_for("BB-INT-OK", 10); print(("PASS " if res["Ctrl+C"] else "FAIL ") + "Ctrl+C")
 typ("busybox | head -n 1\n"); time.sleep(3)
 shot("99b-busybox-input-signals")
+typ("/usb/busybox wget -O - http://example.com\n")
+res["wget"] = wait_for("Example Domain", 90)
+print(("PASS " if res["wget"] else "FAIL ") + "wget", flush=True)
+shot("99c-busybox-wget")
 typ("exit\n"); time.sleep(3)
 typ("procs\n"); time.sleep(1)
 q.terminate(); time.sleep(2)
 L = log()
-keep = [l for l in L.splitlines() if any(x in l for x in ("BB-", "n1n2n3", "tty-input", "BusyBox v", "linux: unknown", "crashed", "signal:", "exec:", "task:"))]
+keep = [l for l in L.splitlines() if any(x in l for x in ("BB-", "n1n2n3", "tty-input", "BusyBox v", "linux: unknown", "crashed", "signal:", "exec:", "task:", "Example Domain", "wget", "sock:", "bad address"))]
 print("\n".join(keep[-80:]))
 unknown = sorted(set(l.split("call ")[-1] for l in L.splitlines() if "linux: unknown system call" in l))
 print("system calls BusyBox asked for that Tenketsu doesn't have yet:", unknown)

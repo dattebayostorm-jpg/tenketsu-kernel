@@ -17,7 +17,7 @@ print(subprocess.run(["mdir", "-i", "/tmp/pfat.img", "::/"], capture_output=True
 q = subprocess.Popen(["qemu-system-x86_64", "-cdrom", iso, "-drive", "file=/tmp/pdisk.img,format=raw,if=ide,index=0",
     "-drive", "file=/tmp/pfat.img,format=raw,if=ide,index=1", "-boot", "d",
     "-m", "512", "-vga", "std", "-display", "none", "-serial", "file:/tmp/pserial.log", "-rtc", "base=localtime",
-    "-qmp", "unix:/tmp/p.sock,server,nowait"])
+    "-nic", "user,model=rtl8139", "-qmp", "unix:/tmp/p.sock,server,nowait"])
 for _ in range(100):
     if os.path.exists("/tmp/p.sock"): break
     time.sleep(0.1)
@@ -90,6 +90,9 @@ typ("clear\n"); time.sleep(0.5)
 typ("/usb/fetch http://example.com\n"); wait_for("SDK FETCH", 60); time.sleep(1)
 shot("96j-sdk-fetch")
 typ("clear\n"); time.sleep(0.5)
+typ("/usb/sockhttp\n"); wait_for("SOCK HTTP", 90); time.sleep(1)
+shot("96k-socket-http")
+typ("clear\n"); time.sleep(0.5)
 typ("/usb/bench.exe\n"); time.sleep(8)
 shot("97-exe-from-usb")
 typ("clear\n"); time.sleep(0.5)
@@ -98,7 +101,7 @@ shot("98-program-files")
 q.terminate(); time.sleep(2)
 L = log()
 keep = [l for l in L.splitlines() if l.startswith(("  [", "  argv", "  sqrt", "  notes", "  /usb", "  time()", "  4 threads", "GLIBC", "Hello from", "SDK", "  wrote", "  read back",
-        "  argument", "run:", "SDK GFX", "SDK SKETCH", "SDK ", "  PASS", "  FAIL", "  now:", "  system:", "child ", "worker", "the worker", "got ", "page title", "linux: unknown", "user program crashed", "task:"))]
+        "  argument", "run:", "SDK GFX", "SDK SKETCH", "SDK ", "  PASS", "  FAIL", "  now:", "  system:", "child ", "worker", "the worker", "got ", "page title", "linux: unknown", "user program crashed", "task:", "SOCK", "sock:", "net:"))]
 print("\n".join(keep))
 glibc = "GLIBC TEST PASSED" in L
 print("glibc C program passed every check:", glibc)
@@ -109,6 +112,7 @@ print("SDK 1.0 selftest:", m.group(0) if m else "did not finish")
 for name, mark in (("procs (fork/exec/pipe/signal)", "SDK PROCS OK"), ("uidemo window", "SDK UIDEMO OK"), ("imageview (BMP save+load)", "SDK IMAGE OK"),
                    ("sysmon (system info)", "SDK SYSMON OK"), ("fetch (internet)", "SDK FETCH OK")):
     print("SDK 1.0", name + ":", mark in L)
+print("glibc sockets (UDP DNS + TCP GET example.com:80):", "SOCK HTTP HTTP/" in L)
 print("SDK 0.2 sketch saved a file:", "SDK SKETCH SAVED" in L)
 print("Tenketsu SDK programs OK:", all(x in L for x in ("SDK HELLO OK", "SDK FILES OK", "SDK THREADS OK")))
 exe_started = "run: started /usb/bench.exe" in L
