@@ -3,6 +3,7 @@
    Nothing here is special to Tenketsu except that it has to work on Tenketsu's sockets. */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
@@ -89,7 +90,7 @@ static int wait_read(int fd, char *buf, unsigned cap) {
 }
 static unsigned read_dns(void) {
     char conf[256];
-    int fd = open("/etc/resolv.conf", 0);
+    int fd = open("/etc/resolv.conf", O_RDONLY);
     if (fd < 0) return 0;
     int n = (int)read(fd, conf, sizeof conf - 1);
     close(fd);
