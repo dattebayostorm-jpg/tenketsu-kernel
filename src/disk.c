@@ -5,8 +5,9 @@
  * Layout: sector 0 = header ("TKFS1", file count, total bytes, checksum); sectors 1.. = packed files
  * (name[28], len u32, data[len]).
  */
-#define ATA_IO 0x1F0
-#define ATA_CTL 0x3F6
+/* ports can move to the second IDE cable (0x170) while the installer writes another disk */
+static uint16_t ata_io = 0x1F0;
+static uint16_t ata_ctl = 0x3F6;
 static int stor_ok;
 static int ata_drv;                                   /* 0 = first disk (Tenketsu), 1 = second disk (e.g. FAT32) */
 static uint32_t stor_sectors;
@@ -15,51 +16,51 @@ static uint32_t fs_sum_saved; static uint32_t fs_check_t; static uint32_t stor_s
 
 static int ata_wait(int drq) {
     for (int i = 0; i < 1000000; i++) {
-        uint8_t s = inb(ATA_IO + 7);
+        uint8_t s = inb(ata_io + 7);
         if (s & 1) return 0;                       /* ERR */
         if (!(s & 0x80) && (!drq || (s & 8))) return 1;
     }
     return 0;
 }
 static int ata_identify(void) {
-    outb(ATA_IO + 6, (uint8_t)(0xA0 | (ata_drv << 4))); for (int i = 0; i < 4; i++) (void)inb(ATA_CTL);
-    outb(ATA_IO + 2, 0); outb(ATA_IO + 3, 0); outb(ATA_IO + 4, 0); outb(ATA_IO + 5, 0);
-    outb(ATA_IO + 7, 0xEC);
-    if (inb(ATA_IO + 7) == 0) return 0;            /* no drive */
-    for (int i = 0; i < 100000 && (inb(ATA_IO + 7) & 0x80); i++) ;
-    if (inb(ATA_IO + 4) || inb(ATA_IO + 5)) return 0;   /* ATAPI (the CD-ROM) or not ATA */
+    outb(ata_io + 6, (uint8_t)(0xA0 | (ata_drv << 4))); for (int i = 0; i < 4; i++) (void)inb(ata_ctl);
+    outb(ata_io + 2, 0); outb(ata_io + 3, 0); outb(ata_io + 4, 0); outb(ata_io + 5, 0);
+    outb(ata_io + 7, 0xEC);
+    if (inb(ata_io + 7) == 0) return 0;            /* no drive */
+    for (int i = 0; i < 100000 && (inb(ata_io + 7) & 0x80); i++) ;
+    if (inb(ata_io + 4) || inb(ata_io + 5)) return 0;   /* ATAPI (the CD-ROM) or not ATA */
     if (!ata_wait(1)) return 0;
-    uint16_t id[256]; for (int i = 0; i < 256; i++) id[i] = inw(ATA_IO);
+    uint16_t id[256]; for (int i = 0; i < 256; i++) id[i] = inw(ata_io);
     stor_sectors = (uint32_t)id[60] | ((uint32_t)id[61] << 16);
     return stor_sectors > 0;
 }
 static int ata_rw(uint32_t lba, uint8_t *buf, int write) {
     if (!ata_wait(0)) return 0;
-    outb(ATA_IO + 6, (uint8_t)(0xE0 | (ata_drv << 4) | ((lba >> 24) & 0x0F)));
-    outb(ATA_IO + 2, 1); outb(ATA_IO + 3, (uint8_t)lba); outb(ATA_IO + 4, (uint8_t)(lba >> 8)); outb(ATA_IO + 5, (uint8_t)(lba >> 16));
-    outb(ATA_IO + 7, write ? 0x30 : 0x20);
+    outb(ata_io + 6, (uint8_t)(0xE0 | (ata_drv << 4) | ((lba >> 24) & 0x0F)));
+    outb(ata_io + 2, 1); outb(ata_io + 3, (uint8_t)lba); outb(ata_io + 4, (uint8_t)(lba >> 8)); outb(ata_io + 5, (uint8_t)(lba >> 16));
+    outb(ata_io + 7, write ? 0x30 : 0x20);
     if (!ata_wait(1)) return 0;
     uint16_t *w = (uint16_t *)buf;
-    if (write) { for (int i = 0; i < 256; i++) outw(ATA_IO, w[i]); outb(ATA_IO + 7, 0xE7); ata_wait(0); }
-    else for (int i = 0; i < 256; i++) w[i] = inw(ATA_IO);
+    if (write) { for (int i = 0; i < 256; i++) outw(ata_io, w[i]); outb(ata_io + 7, 0xE7); ata_wait(0); }
+    else for (int i = 0; i < 256; i++) w[i] = inw(ata_io);
     return 1;
 }
 /* several sectors in one command (no cache flush per sector: that made every write very slow) */
 static int ata_rw_n(uint32_t lba, uint8_t *buf, int count, int write) {
     if (!ata_wait(0)) return 0;
-    outb(ATA_IO + 6, (uint8_t)(0xE0 | (ata_drv << 4) | ((lba >> 24) & 0x0F)));
-    outb(ATA_IO + 2, (uint8_t)count); outb(ATA_IO + 3, (uint8_t)lba); outb(ATA_IO + 4, (uint8_t)(lba >> 8)); outb(ATA_IO + 5, (uint8_t)(lba >> 16));
-    outb(ATA_IO + 7, write ? 0x30 : 0x20);
+    outb(ata_io + 6, (uint8_t)(0xE0 | (ata_drv << 4) | ((lba >> 24) & 0x0F)));
+    outb(ata_io + 2, (uint8_t)count); outb(ata_io + 3, (uint8_t)lba); outb(ata_io + 4, (uint8_t)(lba >> 8)); outb(ata_io + 5, (uint8_t)(lba >> 16));
+    outb(ata_io + 7, write ? 0x30 : 0x20);
     uint16_t *w = (uint16_t *)buf;
     for (int sct = 0; sct < count; sct++) {
         if (!ata_wait(1)) return 0;
-        if (write) for (int i = 0; i < 256; i++) outw(ATA_IO, w[sct * 256 + i]);
-        else for (int i = 0; i < 256; i++) w[sct * 256 + i] = inw(ATA_IO);
+        if (write) for (int i = 0; i < 256; i++) outw(ata_io, w[sct * 256 + i]);
+        else for (int i = 0; i < 256; i++) w[sct * 256 + i] = inw(ata_io);
     }
     if (write) ata_wait(0);
     return 1;
 }
-static void ata_flush(void) { if (!ata_wait(0)) return; outb(ATA_IO + 6, (uint8_t)(0xE0 | (ata_drv << 4))); outb(ATA_IO + 7, 0xE7); ata_wait(0); }
+static void ata_flush(void) { if (!ata_wait(0)) return; outb(ata_io + 6, (uint8_t)(0xE0 | (ata_drv << 4))); outb(ata_io + 7, 0xE7); ata_wait(0); }
 static uint32_t fs_checksum(void) {
     uint32_t h = 2166136261u;
     for (int i = 0; i < NFILE; i++) if (FS[i].used) {

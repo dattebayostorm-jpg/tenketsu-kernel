@@ -1698,6 +1698,7 @@ static void on_release(int x, int y) {
 #include "linuxfs.c"
 #include "win32.c"
 #include "runfile.c"
+#include "install.c"
 #include "process.c"
 #include "gfx.c"
 /* a person's home folder on disk, owned by them. An old disk with no owner field is left as it is. */
@@ -1727,6 +1728,7 @@ static int shell_home_ok(const char *name, int need) {
 }
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
+    if (install_cmd(line)) return 1;
     if (acct_cmd(line)) return 1;
     if (tasks_cmd(line)) return 1;
     if (usb_cmd(line)) return 1;
@@ -1804,6 +1806,7 @@ static void desktop(void) {
     ext_register(EXT_E, 2);
     ext_register(EXT_J, 1);
     ext_register(EXT_F, 1);
+    install_register();
     ext_register(EXT_A, 10); ext_register(EXT_B, 10); ext_register(EXT_C, 10); ext_register(EXT_D, 10);
     pw_register();                                      /* windows for SDK programs (gfx.c) */
     for (int a = 0; a < NAPP; a++) W[a].inst = !AI[a].store;
