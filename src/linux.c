@@ -147,7 +147,7 @@ static int lin_read_file(const char *path, uint8_t **img, uint32_t *sz) {
 }
 /* Build a Linux program's memory in task slot ti: load the ELF segments, the stack with argv/envp/auxv.
    A dynamic program also gets its interpreter loaded, and the CPU will start at the interpreter.
-   On success the CPU is left in the NEW address space (CR3) and *entry/*spp/*brkp are filled in.
+   On success the CPU is left in the NEW address space (CR3) and the entry, stack and break are filled in.
    On failure the space is freed, the CPU is back in the kernel's view and lin_err says why.
    ac/av: arguments (kernel copies); ec < 0 means "the default environment". Used by the terminal and by execve. */
 static int lin_build(int ti, const uint8_t *img, uint32_t size, int ac, char *const *av_in, int ec, char *const *ev_in,
