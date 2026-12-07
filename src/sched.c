@@ -19,7 +19,17 @@ typedef struct {
     uint32_t clear_tid;                              /* Linux CLONE_CHILD_CLEARTID / set_tid_address: zeroed when the thread exits */
     uint32_t tls_base; uint16_t gs;                  /* Linux thread-local storage: GDT slot 8 (selector 0x43) gets this base */
     uint32_t mmap_top;                               /* Linux mmap: next free address in the program's mmap area */
+    /* Unix processes (process.c): parent, process group, signals */
+    int ppid, pgid, child, sig, memfree, in_block, exited;   /* child: made by fork (exits quietly); sig: killed by this signal */
+    uint64_t sig_pending, sig_mask, sus_old; int sus_valid;  /* pending: per process (main slot); mask: per thread */
 } Task;
+#define LBLOCK (-10000)                              /* a system call result: "not yet" - sleep a tick, then run the same call again */
+#define LNORET (-10001)                              /* the call already set the registers (execve, sigreturn) */
+#define LNONE  (-10002)                              /* process.c didn't handle this call */
+static void proc_exit_hook(int o);                   /* process.c */
+static void sig_sched(void);
+static void sig_switch_in(int n, struct regs *f);
+static void tty_reset(void);
 static Task T[NTASK];
 /* FPU / SSE registers: every task has its own copy (fxsave/fxrstor on each switch), so programs using floating
    point or SSE (glibc's memcpy, printf("%f")) never see another program's values */
@@ -51,6 +61,8 @@ static int task_start(int i, uint32_t entry, uint32_t sp, uint16_t fs, const cha
     T[i].rsp = (uint64_t)(uintptr_t)f; T[i].kstop = top; T[i].fs = fs; T[i].kind = kind;
     T[i].pid = next_pid++; T[i].t0 = ticks; T[i].code = 0; T[i].fg = 0; T[i].cpu_ticks = 0;
     T[i].owner = i; T[i].clear_tid = 0; T[i].tls_base = 0; T[i].gs = 0; T[i].mmap_top = 0x20000000u;
+    T[i].ppid = 1; T[i].pgid = T[i].pid; T[i].child = 0; T[i].sig = 0; T[i].memfree = 0; T[i].in_block = 0; T[i].exited = 0;
+    T[i].sig_pending = T[i].sig_mask = T[i].sus_old = 0; T[i].sus_valid = 0;
     fpu_reset(i);
     scpy(T[i].name, name, 32);
     T[i].state = T_READY;
@@ -65,6 +77,7 @@ static void task_exit_group(int code) {
     for (int k = 1; k < NTASK; k++) if (k != tcur && T[k].owner == o && (T[k].state == T_READY || T[k].state == T_SLEEP)) { T[k].code = code; T[k].state = T_ZOMBIE; }
     T[o].code = code;
     task_exit(code);
+    proc_exit_hook(o);
 }
 /* Linux clone() with CLONE_VM: a new thread in the same address space. The child resumes right after the
    system call with eax = 0 on its own stack; the parent gets the new thread id. */
@@ -80,6 +93,8 @@ static int task_clone(struct regs *r, uint32_t flags, uint32_t stack, uint32_t c
     T[i].pid = next_pid++; T[i].t0 = ticks; T[i].code = 0; T[i].fg = 0; T[i].cpu_ticks = 0;
     T[i].owner = T[tcur].owner; T[i].clear_tid = (flags & 0x200000) ? ctid : 0;
     T[i].tls_base = T[tcur].tls_base; T[i].gs = T[tcur].gs;
+    T[i].ppid = T[tcur].ppid; T[i].pgid = T[tcur].pgid; T[i].child = T[tcur].child; T[i].sig = 0; T[i].memfree = 0; T[i].in_block = 0; T[i].exited = 0;
+    T[i].sig_pending = 0; T[i].sig_mask = T[tcur].sig_mask; T[i].sus_valid = 0;
     if ((flags & 0x80000) && tls_desc) { T[i].tls_base = tls_desc[1]; T[i].gs = 0x43; }   /* CLONE_SETTLS: the new thread's own TLS */
     __asm__ volatile("fxsave %0" : "=m"(fpu_area[i]));                 /* the thread starts with the caller's FPU state */
     scpy(T[i].name, T[tcur].name, 24); scat(T[i].name, " thread");
@@ -87,12 +102,19 @@ static int task_clone(struct regs *r, uint32_t flags, uint32_t stack, uint32_t c
     return T[i].pid;
 }
 static void task_sleep(uint32_t t) { if (tcur) { T[tcur].wake = ticks + t; T[tcur].state = T_SLEEP; need_resched = 1; } }
+/* a blocking system call that can't finish yet: sleep one tick (or until woken) and run the call again */
+static int lblock(void) { T[tcur].in_block = 1; task_sleep(1); return LBLOCK; }
+/* wake every task waiting in a blocking call (new pipe data, a key, a child exited) */
+static void wake_blocked(void) { for (int i = 1; i < NTASK; i++) if (T[i].state == T_SLEEP && T[i].in_block) T[i].state = T_READY; }
+/* is a signal waiting that should interrupt the current task's blocking call? */
+static int sig_interrupt(void) { return (T[T[tcur].owner].sig_pending & ~T[tcur].sig_mask) != 0; }
 static int tasks_alive(void) { int n = 0; for (int i = 1; i < NTASK; i++) if (T[i].state == T_READY || T[i].state == T_SLEEP) n++; return n; }
 static void task_yield(void) { for (int i = 1; i < NTASK; i++) if (T[i].state != T_FREE) { __asm__ volatile("int $0x81"); return; } }
 /* pick the next task and switch to it (called from the interrupt path) */
 static struct regs *sched_switch(struct regs *r) {
     T[tcur].rsp = (uint64_t)(uintptr_t)r;
     for (int i = 1; i < NTASK; i++) if (T[i].state == T_SLEEP && (int32_t)(ticks - T[i].wake) >= 0) T[i].state = T_READY;
+    sig_sched();                                                 /* signals: stop killed programs, wake ones with a handler to run */
     static int last_user;
     int n = 0;                                                   /* after a program: always back to the desktop */
     if (tcur == 0)                                               /* from the desktop: next program, round robin */
@@ -112,6 +134,7 @@ static struct regs *sched_switch(struct regs *r) {
         if (T[n].gs == 0x43) gdt_set(8, T[n].tls_base, 0xFFFFF, 0xF2, 0xCF);   /* this thread's TLS block */
         __asm__ volatile("mov %0, %%gs" : : "r"(T[n].gs ? T[n].gs : (uint16_t)0x23));
         __asm__ volatile("mov %0, %%fs" : : "r"(T[n].fs));
+        sig_switch_in(n, (struct regs *)(uintptr_t)T[n].rsp);   /* a caught signal: run its handler first */
     }
     return (struct regs *)(uintptr_t)T[n].rsp;
 }
@@ -127,10 +150,21 @@ static void tasks_reap(void) {
         }
         int busy = 0; for (int k = 1; k < NTASK; k++) if (k != i && T[k].owner == i && T[k].state != T_FREE && T[k].state != T_ZOMBIE) busy = 1;
         if (busy) continue;                                     /* threads still use its memory */
+        if (T[i].child && T[i].ppid > 1) {                      /* made by fork: its parent collects the exit code (wait4) */
+            int p = task_find(T[i].ppid);
+            if (p > 0 && T[p].state != T_ZOMBIE) {
+                if (!T[i].memfree) { vm_free(&vspaces[i]); if (T[i].kstack) kfree(T[i].kstack); T[i].kstack = 0; T[i].memfree = 1; }
+                continue;
+            }
+        }
+        if (T[i].child) {                                       /* an orphan child: clean up quietly */
+            if (!T[i].memfree) { vm_free(&vspaces[i]); if (T[i].kstack) kfree(T[i].kstack); }
+            T[i].kstack = 0; T[i].state = T_FREE; continue;
+        }
         if (T[i].fg) {
             puts("  [exited with code "); if (T[i].code < 0) { putc('-'); putu((uint32_t)-T[i].code); } else putu((uint32_t)T[i].code);
             puts(" after "); putu((ticks - T[i].t0) * 10); puts(" ms]\n");
-            if (term_fg_pid == T[i].pid) { term_fg_pid = 0; term_prompt(); term_replay(); }
+            if (term_fg_pid == T[i].pid) { term_fg_pid = 0; tty_reset(); term_prompt(); term_replay(); }
         } else { puts("  [background "); puts(T[i].name); puts(" finished, code "); if (T[i].code < 0) putc('-'); putu((uint32_t)(T[i].code < 0 ? -T[i].code : T[i].code)); puts("]"); putc(10); }
         dbg("task: "); dbg(T[i].name); dbgn(" exited, pages freed: ", (uint32_t)vspaces[i].nframes);
         vm_free(&vspaces[i]); kfree(T[i].kstack); T[i].kstack = 0; T[i].state = T_FREE;
@@ -142,6 +176,8 @@ static void task_kill(int i, int code) {
     if (i <= 0 || T[i].state == T_FREE || T[i].state == T_ZOMBIE) return;
     T[i].code = code; T[i].state = T_ZOMBIE;
     if (T[i].owner == i) for (int k = 1; k < NTASK; k++) if (k != i && T[k].owner == i && T[k].state != T_FREE) { T[k].code = code; T[k].state = T_ZOMBIE; }
+    if (T[i].owner == i) proc_exit_hook(i);
+    if (i == tcur || T[tcur].owner == i) need_resched = 1;
 }
 /* "prog &" runs in the background; otherwise the terminal waits for it (the rest of the desktop keeps running) */
 static int bg_strip(char *line) {

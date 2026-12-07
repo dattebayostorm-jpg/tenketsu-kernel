@@ -19,7 +19,7 @@ typedef struct {
     uint32_t lazy_lo[4], lazy_hi[4]; int nlazy;
     int active;
 } VSpace;
-#define NTASK 8
+#define NTASK 16                                     /* the desktop + up to 15 programs (a shell pipeline needs several) */
 static VSpace vspaces[NTASK];                        /* one address space per task slot */
 static VSpace *vsp;                                  /* the address space being built or running (0 = kernel) */
 static uint32_t vm_faults, vm_pages_peak;

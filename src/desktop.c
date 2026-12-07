@@ -383,7 +383,9 @@ static int tsh_meta(const char *l) { for (; *l; l++) if (*l == '|' || *l == '>' 
 static int term_fg_pid;
 static char term_tq[128]; static int term_tqn;     /* keys typed while a program was running (type-ahead) */
 static void term_stop_fg(void);
+static int tty_key(char c);                              /* process.c: keyboard input for a program that reads it */
 static void term_key(char c) {
+    if (term_fg_pid && tty_key(c)) return;
     if (term_fg_pid) {                                   /* a program is running here: Ctrl+C stops it, other keys wait */
         if (c == 0x16) term_stop_fg(); else if (term_tqn < 128) term_tq[term_tqn++] = c;
         return;
@@ -1411,6 +1413,7 @@ static void on_release(int x, int y) {
 #include "linuxfs.c"
 #include "win32.c"
 #include "runfile.c"
+#include "process.c"
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
     if (acct_cmd(line)) return 1;

@@ -205,6 +205,7 @@ static void kb_feed(uint8_t sc) {                   /* one scancode, from the PS
         char cc = 0;
         if (k == 0x1E) cc = 0x15; else if (k == 0x2E) cc = 0x16; else if (k == 0x2D) cc = 0x17; else if (k == 0x2C) cc = 0x18;
         else if (k == 0x1F) cc = 0x19; else if (k == 0x21) cc = 0x1A; else if (k == 0x15) cc = 0x1C; else if (k == 0x31) cc = 0x1D;
+        else if (k == 0x20) cc = 0x04;                    /* Ctrl+D: end of input for programs */
         if (cc) kbuf[khead++] = cc;
         return;
     }

@@ -13,7 +13,17 @@
  * munmap keeps the pages until the program exits.
  */
 #define LFDN 32
-typedef struct { uint8_t kind, dir; uint16_t acc; uint32_t flags, ino, clus, size, pos; } LFd;   /* kind: 0 free, 1 terminal, 2 TKFS, 3 FAT (/usb), 4 /dev/null */
+typedef struct { uint8_t kind, dir; uint16_t acc; uint32_t flags, ino, clus, size, pos; } LFd;   /* kind: 0 free, 1 terminal, 2 TKFS, 3 FAT (/usb), 4 /dev/null, 5 pipe (ino = pipe number) */
+/* process.c: keyboard input, pipes, the process system calls */
+static int tty_read(uint32_t buf, uint32_t n);
+static int pipe_read(LFd *f, uint32_t buf, uint32_t n);
+static int pipe_write(LFd *f, uint32_t buf, uint32_t n);
+static uint32_t pipe_avail(LFd *f);
+static void fd_ref(LFd *f);
+static void fd_unref(LFd *f);
+static int tty_ioctl(uint32_t req, uint32_t arg);
+static int proc_sys(struct regs *r, int n);
+#define O_CLOEXEC_ 0x80000u
 static LFd lfd[NTASK][LFDN];                       /* one table per program (its main task's slot) */
 static char lcwd[NTASK][128];                      /* each program's own current folder */
 static uint32_t lin_files_opened, lin_mmaps, lin_rt0, lin_rng;
@@ -97,7 +107,7 @@ static void lin_fds_init(int ti, const char *cwd) {
 static void lput64(uint8_t *b, uint64_t v) { for (int i = 0; i < 8; i++) b[i] = (uint8_t)(v >> (8 * i)); }
 static void lput32(uint8_t *b, uint32_t v) { for (int i = 0; i < 4; i++) b[i] = (uint8_t)(v >> (8 * i)); }
 static void bzero_(uint8_t *b, uint32_t n) { for (uint32_t i = 0; i < n; i++) b[i] = 0; }
-static uint32_t lmode(const LObj *o) { return o->kind == 1 || o->kind == 4 ? 0020666 : o->dir ? 0040755 : 0100644; }
+static uint32_t lmode(const LObj *o) { return o->kind == 5 ? 0010600 : o->kind == 1 || o->kind == 4 ? 0020666 : o->dir ? 0040755 : 0100644; }
 /* struct stat64 (i386, 96 bytes) */
 static int fill_stat64(uint32_t ua, const LObj *o) {
     if (!uok(ua, 96)) return -14;
@@ -123,6 +133,7 @@ static int fill_statx(uint32_t ua, const LObj *o) {
 static void fd_obj(const LFd *f, LObj *o) {
     o->kind = f->kind; o->dir = f->dir; o->ino = f->ino; o->clus = f->clus; o->size = f->size; o->mtime = 0;
     if (f->kind == 2) { Inode n; iget(f->ino, &n); o->size = n.size; o->mtime = n.mtime; }
+    if (f->kind == 5) o->size = pipe_avail((LFd *)f);
 }
 static void term_write(const char *p, uint32_t n) { for (uint32_t i = 0; i < n; i++) { putc(p[i]); ser_putc(p[i]); } }
 static int l_read(int fd, uint32_t buf, uint32_t n) {
@@ -130,7 +141,9 @@ static int l_read(int fd, uint32_t buf, uint32_t n) {
     if ((f->acc & 3) == 1) return -9;
     if (f->dir) return -21;
     if (!uok(buf, n)) return -14;
-    if (f->kind == 1 || f->kind == 4) return 0;                       /* keyboard input for programs: not yet (end of file) */
+    if (f->kind == 1) return tty_read(buf, n);                         /* the keyboard (process.c line discipline) */
+    if (f->kind == 4) return 0;
+    if (f->kind == 5) return pipe_read(f, buf, n);
     int r = 0;
     if (f->kind == 2) r = vfs_read(f->ino, f->pos, (void *)(uintptr_t)buf, n);
     else if (f->kind == 3) r = fat_read(f->clus, f->size, f->pos, (uint8_t *)(uintptr_t)buf, n);
@@ -143,7 +156,8 @@ static int l_write(int fd, uint32_t buf, uint32_t n) {
     if (!uok(buf, n)) return -14;
     if (f->kind == 1) { term_write((const char *)(uintptr_t)buf, n); return (int)n; }
     if (f->kind == 4) return (int)n;
-    if (f->kind != 2) return -30;                                      /* EROFS: the USB stick is read-only */
+    if (f->kind == 5) return pipe_write(f, buf, n);
+    if (f->kind != 2) return -30;                                     /* EROFS: the USB stick is read-only */
     if (f->flags & 0x400) f->pos = vfs_size(f->ino);                   /* O_APPEND */
     int r = vfs_write(f->ino, f->pos, (const void *)(uintptr_t)buf, n);
     if (r > 0) f->pos += (uint32_t)r;
@@ -293,6 +307,7 @@ static int l_stat_path(uint32_t upath, uint32_t ua, int x, int dirfd, int flags)
 static int lin_sys2(struct regs *r, int n, int *ret) {
     uint32_t a = (uint32_t)r->rbx, b = (uint32_t)r->rcx, c = (uint32_t)r->rdx, d = (uint32_t)r->rsi, e = (uint32_t)r->rdi, g = (uint32_t)r->rbp;
     int R = -38; LFd *f; LObj o; char p[256];
+    { int k = proc_sys(r, n); if (k != LNONE) { *ret = k; return 1; } }   /* fork, exec, wait, pipes, signals (process.c) */
     switch (n) {
     case 3: R = l_read((int)a, b, c); break;
     case 4: R = l_write((int)a, b, c); break;
@@ -302,6 +317,7 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
         for (uint32_t i = 0; i < c; i++) {
             if (!iov[i * 2 + 1]) continue;
             int k = n == 146 ? l_write((int)a, iov[i * 2], iov[i * 2 + 1]) : l_read((int)a, iov[i * 2], iov[i * 2 + 1]);
+            if (k == LBLOCK && R) { T[tcur].state = T_READY; T[tcur].in_block = 0; break; }   /* part done: return that, don't wait */
             if (k < 0) { if (!R) R = k; break; }
             R += k; if ((uint32_t)k < iov[i * 2 + 1]) break;
         }
@@ -311,10 +327,10 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
         uint32_t keep = f->pos; f->pos = d; R = n == 180 ? l_read((int)a, b, c) : l_write((int)a, b, c); f->pos = keep; break; }
     case 5: R = l_open(a, b); break;
     case 295: R = l_open(b, c); break;                                  /* openat (AT_FDCWD / absolute paths) */
-    case 6: f = fdp((int)a); if (!f) { R = -9; break; } f->kind = 0; R = 0; break;
+    case 6: f = fdp((int)a); if (!f) { R = -9; break; } fd_unref(f); f->kind = 0; R = 0; break;
     case 19: case 140: {                                                /* lseek / _llseek */
         f = fdp((int)a); if (!f) { R = -9; break; }
-        if (f->kind == 1) { R = -29; break; }                            /* ESPIPE */
+        if (f->kind == 1 || f->kind == 5) { R = -29; break; }            /* ESPIPE */
         int64_t off = n == 19 ? (int64_t)(int32_t)b : (int64_t)(((uint64_t)b << 32) | c);
         int wh = (int)(n == 19 ? c : e);
         fd_obj(f, &o);
@@ -360,25 +376,33 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
         if (!lpath(a, p)) { R = -14; break; }
         if (!lfind(p, &o)) { R = -2; break; } if (!o.dir) { R = -20; break; }
         scpy(lcwd[T[tcur].owner], p, 128); R = 0; break; }
-    case 41: f = fdp((int)a); if (!f) { R = -9; break; } R = fd_new(0); if (R >= 0) lfd[T[tcur].owner][R] = *f; break;
+    case 41: f = fdp((int)a); if (!f) { R = -9; break; } R = fd_new(0); if (R >= 0) { LFd *d2 = &lfd[T[tcur].owner][R]; *d2 = *f; d2->flags &= ~O_CLOEXEC_; fd_ref(d2); } break;
     case 63: case 330: {                                                /* dup2, dup3 */
         f = fdp((int)a); if (!f) { R = -9; break; }
         if (b >= LFDN) { R = -9; break; }
         if (a == b) { R = n == 330 ? -22 : (int)b; break; }
-        lfd[T[tcur].owner][b] = *f; R = (int)b; break; }
+        LFd *d2 = &lfd[T[tcur].owner][b];
+        if (d2->kind) fd_unref(d2);                                     /* the old file at that number is closed first */
+        *d2 = *f; d2->flags = (f->flags & ~O_CLOEXEC_) | (n == 330 && (c & O_CLOEXEC_) ? O_CLOEXEC_ : 0); fd_ref(d2);
+        R = (int)b; break; }
     case 55: case 221: {                                                /* fcntl, fcntl64 */
         f = fdp((int)a); if (!f) { R = -9; break; }
-        if (b == 0 || b == 1030) { R = fd_new((int)c); if (R >= 0) lfd[T[tcur].owner][R] = *f; }   /* F_DUPFD(_CLOEXEC) */
-        else if (b == 3) R = (int)(f->flags & ~0x40u);                  /* F_GETFL */
-        else if (b == 4) { f->flags = (f->flags & 3) | (c & 0x400); R = 0; }   /* F_SETFL: O_APPEND */
-        else R = 0;                                                     /* F_GETFD / F_SETFD / locks: fine */
+        if (b == 0 || b == 1030) {                                      /* F_DUPFD(_CLOEXEC) */
+            R = fd_new((int)c);
+            if (R >= 0) { LFd *d2 = &lfd[T[tcur].owner][R]; *d2 = *f; d2->flags = (f->flags & ~O_CLOEXEC_) | (b == 1030 ? O_CLOEXEC_ : 0); fd_ref(d2); }
+        }
+        else if (b == 1) R = (f->flags & O_CLOEXEC_) ? 1 : 0;           /* F_GETFD */
+        else if (b == 2) { if (c & 1) f->flags |= O_CLOEXEC_; else f->flags &= ~O_CLOEXEC_; R = 0; }   /* F_SETFD */
+        else if (b == 3) R = (int)(f->flags & ~(0x40u | O_CLOEXEC_));   /* F_GETFL */
+        else if (b == 4) { f->flags = (f->flags & ~0xC00u) | (c & 0xC00u); R = 0; }   /* F_SETFL: O_APPEND, O_NONBLOCK */
+        else R = 0;                                                     /* locks: fine */
         break; }
     case 54: {                                                          /* ioctl */
         f = fdp((int)a); if (!f) { R = -9; break; }
+        if (f->kind == 5 && b == 0x541B) { if (!uok(c, 4)) { R = -14; break; } *(uint32_t *)(uintptr_t)c = pipe_avail(f); R = 0; break; }   /* FIONREAD */
         if (f->kind != 1) { R = -25; break; }                            /* ENOTTY */
-        if (b == 0x5401) { if (!uok(c, 36)) { R = -14; break; } bzero_((uint8_t *)(uintptr_t)c, 36); R = 0; }   /* TCGETS: a terminal */
-        else if (b == 0x5413) { if (!uok(c, 8)) { R = -14; break; } uint16_t *w = (uint16_t *)(uintptr_t)c; w[0] = 24; w[1] = (uint16_t)out_width; w[2] = w[3] = 0; R = 0; }   /* TIOCGWINSZ */
-        else R = -25;
+        if (b == 0x5413) { if (!uok(c, 8)) { R = -14; break; } uint16_t *w = (uint16_t *)(uintptr_t)c; w[0] = 24; w[1] = (uint16_t)out_width; w[2] = w[3] = 0; R = 0; }   /* TIOCGWINSZ */
+        else R = tty_ioctl(b, c);                                       /* TCGETS / TCSETS / FIONREAD ... */
         break; }
     case 60: R = 022; break;                                            /* umask */
     case 192: R = l_mmap(a, b, c, d, (int)e, g * 4096); break;          /* mmap2: offset in pages */

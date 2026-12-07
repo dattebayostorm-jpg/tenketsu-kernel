@@ -15,6 +15,12 @@ jobs:
         run: make iso && ls -la build tenketsu-kernel.iso && for f in build/win/*.exe; do echo "== $f"; i686-w64-mingw32-objdump -p $f | grep -E 'DLL Name|^\s+[0-9a-f]+\s+[0-9]+\s+[_A-Za-z]|ImageBase|SizeOfImage' || true; done
       - name: Memory layout
         run: readelf -lS build/tenketsu.kernel | grep -vE '^\s*$' | head -40; nm -n build/tenketsu.kernel | awk '$1 >= "01be0000" && $1 <= "01bf4000"' | head -20; nm -n build/tenketsu.kernel | grep -E 'kernel_end|_binary_.*_exe_start' 
+      - uses: actions/cache@v4
+        with: {path: build/bb/busybox, key: "busybox-${{ hashFiles('tools/busybox.sh') }}"}
+      - name: BusyBox (real Linux shell + 300 commands, built from source as a static i386 program)
+        run: bash tools/busybox.sh || true
+      - name: Unix processes test (BusyBox shell - fork, exec, wait, pipes, signals, keyboard input)
+        run: mkdir -p bbp && cp build/bb/busybox bbp/ && echo "Tenketsu USB test file" > bbp/readme.txt && python3 tools/bbtest.py tenketsu-kernel.iso bbp || true
       - name: Boot it in QEMU, use the desktop, record a video
         run: bash tools/demo.sh tenketsu-kernel.iso
       - name: USB keyboard and mouse test
