@@ -112,6 +112,7 @@ static char nt_title[4][48], nt_text[4][96]; static int nt_h, nt_t;
 static char hg_url[300]; static char *hg_buf; static int hg_state, hg_pid, hg_result;   /* state: 0 idle, 1 asked, 2 done */
 static uint32_t hg_count;
 static void sdk_desktop_tick(void) {
+    sock_tick();                                             /* program sockets: poll the card here, never inside the program */
     if (snd_on && (int32_t)(ticks - snd_stop) >= 0) { beep_off(); snd_on = 0; }
     while (nt_h != nt_t) { int k = nt_h % 4; notify(nt_title[k], nt_text[k]); nt_h++; }
     if (hg_state == 1) {                                         /* the desktop does the download (the network stack polls here) */

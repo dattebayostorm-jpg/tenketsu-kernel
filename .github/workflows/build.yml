@@ -46,6 +46,7 @@ jobs:
         run: |
           mkdir -p progs
           gcc -m32 -static -O2 -pthread -o progs/cprog tools/progs/cprog.c -lm && ls -la progs/cprog || true
+          gcc -m32 -static -O2 -o progs/sockhttp tools/progs/sockhttp.c && ls -la progs/sockhttp || true
           make -C sdk && cp sdk/out/* progs/ || true
           make build/win/bench.exe build/win/notes.exe && cp build/win/bench.exe build/win/notes.exe progs/ || true
           echo "Tenketsu USB test file" > progs/readme.txt

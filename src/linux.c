@@ -269,7 +269,7 @@ static int linux_cmd(char *line) {
         puts("  Real Linux i386 programs (ELF) that Tenketsu can run in user mode:\n");
         for (int i = 0; i < NLBIN; i++) { puts("    ./"); puts(LBIN[i].name); puts("   "); putu((uint32_t)(LBIN[i].end - LBIN[i].start)); puts(" bytes - "); puts(LBIN[i].desc); putc(10); }
         puts("  Also any i386 Linux program file, static or dynamic (gcc -m32): /usb/prog args  or  ./prog\n");
-        puts("  About 100 system calls: files, folders, mmap, threads + TLS, clocks, sleep (no fork/pipes/sockets yet)\n");
+        puts("  About 100 system calls: files, folders, mmap, threads + TLS, clocks, pipes, signals, TCP and UDP sockets\n");
         return 1;
     }
     if (line[0] == '.' && line[1] == '/') {
