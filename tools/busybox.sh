@@ -23,6 +23,15 @@ set_cfg CONFIG_EXTRA_CFLAGS '"-m32 -march=i686"'
 set_cfg CONFIG_EXTRA_LDFLAGS '"-m32"'
 set_cfg CONFIG_FEATURE_SH_STANDALONE y
 set_cfg CONFIG_FEATURE_PREFER_APPLETS y
+set_cfg CONFIG_AR y
+set_cfg CONFIG_TAR y
+set_cfg CONFIG_UNXZ y
+set_cfg CONFIG_FEATURE_SEAMLESS_XZ y
+set_cfg CONFIG_FEATURE_SEAMLESS_GZ y
+set_cfg CONFIG_WGET y
+set_cfg CONFIG_SHA256SUM y
+set_cfg CONFIG_AWK y
+set_cfg CONFIG_TR y
 off_cfg CONFIG_FEATURE_EDITING
 off_cfg CONFIG_TC                 # does not build with new kernel headers
 off_cfg CONFIG_FEATURE_TC_INGRESS

@@ -9,9 +9,10 @@
  *                    and the mode is 0644 for a file or 0755 for a folder.
  *  data blocks       file contents and folders (a folder is a list of 64-byte entries: inode, type, name)
  *
- * Inode 1 is the root folder "/". New disks get /home, /system, /programs, /lib and /usr/lib (where the dynamic
- * linker looks for shared libraries). The simple 32-file table the apps use (FS[] in desktop.c) is kept in
- * sync with /home, so every existing app keeps working.
+ * Inode 1 is the root folder "/". New disks get /home, /system, /programs, /bin, /lib and /usr/lib (where the dynamic
+ * linker looks for shared libraries). A symbolic link (type 3) stores its target as the file text. Lookup follows
+ * links, so opening /lib/ld-linux.so.2 reads the real linker. The simple 32-file table the apps use (FS[] in
+ * desktop.c) is kept in sync with /home, so every existing app keeps working.
  */
 #define BS 4096
 #define TK2_MAGIC 0x32534B54u                       /* "TKS2" */
@@ -19,7 +20,7 @@ typedef struct { uint32_t magic, version, nblocks, ninodes, bmap_start, bmap_blo
 typedef struct { uint16_t type, links; uint32_t size, mtime, ctime, direct[12], ind, dind, parent; uint32_t uid; uint16_t mode, gid; uint32_t pad[11]; } Inode;   /* 128 bytes. uid 0 / mode 0 = not stored yet */
 _Static_assert(sizeof(Inode) == 128, "TKFS2 inode is 128 bytes so old disks still line up");
 typedef struct { uint32_t ino; uint8_t type, nlen; char name[58]; } Dirent;                                          /* 64 bytes */
-enum { IT_FREE = 0, IT_FILE = 1, IT_DIR = 2 };
+enum { IT_FREE = 0, IT_FILE = 1, IT_DIR = 2, IT_LNK = 3 };
 static Super sb; static int vfs_ok;
 static uint32_t vfs_lba;                            /* sector where block 0 lives (0 = the whole disk, else a GPT partition) */
 /* Tenketsu data partition: 544B4653-3200-4B54-A000-54454E4B4554 */
@@ -179,19 +180,61 @@ static void dir_remove(uint32_t dir, uint32_t ino) {
     Inode d; iget(dir, &d); Dirent e;
     for (uint32_t off = 0; off < d.size; off += sizeof(Dirent)) { vfs_read(dir, off, &e, sizeof(e)); if (e.ino == ino) { e.ino = 0; vfs_write(dir, off, &e, sizeof(e)); return; } }
 }
-/* path -> inode (absolute "/a/b" or relative to the current folder); 0 if missing */
-static uint32_t vfs_lookup(const char *path) {
-    if (!vfs_ok || !path || !*path) return 0;
-    uint32_t cur = path[0] == '/' ? 1 : cwd_ino; char part[58];
-    while (*path) {
-        while (*path == '/') path++;
-        if (!*path) break;
-        int k = 0; while (*path && *path != '/' && k < 57) part[k++] = *path++;
-        part[k] = 0; while (*path && *path != '/') path++;
-        Inode n; iget(cur, &n); if (n.type != IT_DIR) return 0;
-        cur = dir_find(cur, part); if (!cur) return 0;
+/* the text of a symbolic link. 0 if it is not a link or the target does not fit. */
+static int vfs_link_text(uint32_t ino, char *buf, int cap) {
+    Inode n; iget(ino, &n);
+    if (n.type != IT_LNK || !n.size || n.size >= (uint32_t)cap) return 0;
+    if (vfs_read(ino, 0, buf, n.size) != (int)n.size) return 0;
+    buf[n.size] = 0;
+    return 1;
+}
+static int vfs_catpath(char *out, int cap, const char *a, const char *b) {
+    int i = 0;
+    if (a) while (*a && i < cap - 1) out[i++] = *a++;
+    if (b && *b) {
+        if (i && out[i - 1] != '/' && *b != '/' && i < cap - 1) out[i++] = '/';
+        while (*b && i < cap - 1) out[i++] = *b++;
+        if (*b) return 0;
+    }
+    out[i] = 0;
+    return 1;
+}
+/* walk a path. follow_last 0 leaves the final symlink in place (lstat, readlink). 8 links is the limit. */
+static uint32_t vfs_walk(uint32_t start, const char *path, int follow_last, int hops) {
+    if (!path || hops > 8) return 0;
+    uint32_t cur = start;
+    const char *p = path;
+    if (p[0] == '/') cur = 1;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        char part[58]; int k = 0;
+        while (*p && *p != '/' && k < 57) part[k++] = *p++;
+        part[k] = 0;
+        while (*p && *p != '/') p++;
+        int last = (*p == 0);
+        Inode n; iget(cur, &n);
+        if (n.type != IT_DIR) return 0;
+        uint32_t nxt = dir_find(cur, part);
+        if (!nxt) return 0;
+        iget(nxt, &n);
+        if (n.type == IT_LNK && (!last || follow_last)) {
+            char tgt[256], rest[256];
+            if (!vfs_link_text(nxt, tgt, 256) || !vfs_catpath(rest, 256, tgt, p)) return 0;
+            return vfs_walk(tgt[0] == '/' ? 1 : cur, rest, follow_last, hops + 1);
+        }
+        cur = nxt;
     }
     return cur;
+}
+/* path -> inode (absolute "/a/b" or relative to the current folder); 0 if missing. Links are followed. */
+static uint32_t vfs_lookup(const char *path) {
+    if (!vfs_ok || !path || !*path) return 0;
+    return vfs_walk(path[0] == '/' ? 1 : cwd_ino, path, 1, 0);
+}
+static uint32_t vfs_lookup_nofollow(const char *path) {
+    if (!vfs_ok || !path || !*path) return 0;
+    return vfs_walk(path[0] == '/' ? 1 : cwd_ino, path, 0, 0);
 }
 static uint32_t vfs_parent(const char *path, char *last) {   /* folder that would hold `path`, and its last name */
     int L = (int)kstrlen(path); while (L > 1 && path[L - 1] == '/') L--;
@@ -232,6 +275,29 @@ static int vfs_rename(const char *from, const char *to) {
 }
 static uint32_t vfs_size(uint32_t ino) { Inode n; iget(ino, &n); return n.size; }
 static int vfs_isdir(uint32_t ino) { Inode n; iget(ino, &n); return n.type == IT_DIR; }
+/* a symbolic link. The target is stored as the file text. mode 0777, like a link on Linux. */
+static uint32_t vfs_symlink(const char *path, const char *target) {
+    char name[58]; uint32_t dir = vfs_parent(path, name);
+    if (!dir || !name[0] || !target || !target[0]) return 0;
+    if (dir_find(dir, name)) return 0;
+    uint32_t ino = ialloc(IT_LNK, dir);
+    if (!ino || !dir_add(dir, name, ino, IT_LNK)) return 0;
+    uint32_t L = (uint32_t)kstrlen(target);
+    if (L > 255 || vfs_write(ino, 0, target, L) != (int)L) return 0;
+    Inode n; iget(ino, &n);
+    n.mode = (uint16_t)(0x8000u | 0777u);
+    iput(ino, &n); sb_save();
+    return ino;
+}
+/* chmod follows a symlink, the same way Linux does. The mode bits are kept (bit 15 says they were stored). */
+static int vfs_chmod(const char *path, uint32_t mode) {
+    uint32_t ino = vfs_lookup(path);
+    if (!ino) return 0;
+    Inode n; iget(ino, &n);
+    n.mode = (uint16_t)(0x8000u | (mode & 07777u));
+    iput(ino, &n); sb_save();
+    return 1;
+}
 /* may this login read (4), write (2) or search (1) the file? an admin may always */
 static int vfs_may(uint32_t ino, int need) {
     if (!ino) return 0;
@@ -249,7 +315,9 @@ static void vfs_seal(const char *path) {
 /* folders every disk should have. vfs_create keeps one that is already there, so this is safe on old disks. */
 static void vfs_std_dirs(void) {
     vfs_create("/home", IT_DIR); vfs_create("/system", IT_DIR); vfs_create("/programs", IT_DIR);
-    vfs_create("/lib", IT_DIR); vfs_create("/usr", IT_DIR); vfs_create("/usr/lib", IT_DIR);
+    vfs_create("/bin", IT_DIR); vfs_create("/lib", IT_DIR); vfs_create("/usr", IT_DIR);
+    vfs_create("/usr/bin", IT_DIR); vfs_create("/usr/lib", IT_DIR);
+    vfs_create("/var", IT_DIR); vfs_create("/var/lib", IT_DIR); vfs_create("/var/lib/tpkg", IT_DIR);
 }
 
 /* ---------------------------------------------------------------- format + mount */
@@ -352,6 +420,25 @@ static void vfs_sync_to_table(void) {                /* /home -> FS[] (at boot a
     fs_sum_saved = fs_checksum();
 }
 
+/* the package manager script, linked into the kernel from tools/tpkg */
+extern const uint8_t _binary_tpkg_start[];
+extern const uint8_t _binary_tpkg_end[];
+static void tpkg_seed(void) {
+    if (!vfs_ok) return;
+    vfs_std_dirs();
+    uint32_t n = (uint32_t)(_binary_tpkg_end - _binary_tpkg_start);
+    if (!n || n > 256 * 1024) return;
+    uint32_t ino = vfs_lookup("/bin/tpkg");
+    if (!ino) ino = vfs_create("/bin/tpkg", IT_FILE);
+    if (!ino) { dbg("tpkg: could not store /bin/tpkg\n"); return; }
+    vfs_truncate(ino);
+    if (vfs_write(ino, 0, _binary_tpkg_start, n) != (int)n) { dbg("tpkg: could not write /bin/tpkg\n"); return; }
+    Inode node; iget(ino, &node);
+    node.mode = (uint16_t)(0x8000u | 0755u);
+    iput(ino, &node); sb_save();
+    dbg("tpkg: /bin/tpkg\n");
+}
+
 /* ---------------------------------------------------------------- storage service: mount at boot, auto-save */
 /* a disk is only "blank" if the partition-table area (MBR + GPT) and the usual first-partition sectors are all zero */
 static int disk_blank(void) {
@@ -387,6 +474,7 @@ static void stor_init(void) {
         scpy(stor_status, "new disk (", 64); scat(stor_status, b); scat(stor_status, " MB) - formatted as TKFS2");
         dbg(old ? "disk: upgraded to TKFS2\n" : "disk: formatted\n");
     }
+    tpkg_seed();
     dbgn("disk: free blocks ", sb.free_blocks);
 }
 static int stor_save(void) {

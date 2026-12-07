@@ -370,6 +370,46 @@ static void term_putc(char c) {
     if (++tc >= TCOLS) term_newline();
 }
 static void term_prompt(void) { tattr = 1; puts("tenketsu"); tattr = 2; puts(" ~ "); tattr = 0; }
+/* a password being typed at a prompt (su, passwd, adduser). The screen shows *, the text stays in ask_buf. */
+static int ask_on, ask_n, ask_kind, ask_step, ask_admin;
+static char ask_buf[48], ask_name[32];
+static void acct_ask_done(void);
+static int term_word_eq(const char *s, int a, int b, const char *w) {
+    int i = 0;
+    while (w[i]) { if (a + i >= b || s[a + i] != w[i]) return 0; i++; }
+    return a + i == b;
+}
+/* 1 when the next character typed onto s[0..n) is a password.
+   adduser: the word after the name (and after an optional -a). su: the word after the name.
+   passwd: every word, because each one may be a password. */
+static int term_hide_next(const char *s, int n) {
+    int i = 0; while (i < n && s[i] == ' ') i++;
+    int c0 = i; while (i < n && s[i] != ' ') i++;
+    int kind = 0;
+    if (term_word_eq(s, c0, i, "adduser")) kind = 1;
+    else if (term_word_eq(s, c0, i, "passwd")) kind = 2;
+    else if (term_word_eq(s, c0, i, "su")) kind = 3;
+    if (!kind || i >= n) return 0;
+    int tok = 0, inw = 0;
+    while (i < n) {
+        if (s[i] == ' ') inw = 0;
+        else if (!inw) { tok++; inw = 1; }
+        i++;
+    }
+    int next = inw ? tok : tok + 1;
+    if (kind == 2) return next >= 1;
+    if (kind == 3) return next >= 2;
+    int skip = 0, j = c0;
+    while (j < n && s[j] != ' ') j++;
+    while (j < n && s[j] == ' ') j++;
+    if (j < n && s[j] == '-' && j + 1 < n && s[j + 1] == 'a' && (j + 2 >= n || s[j + 2] == ' ')) skip = 1;
+    return next >= (skip ? 3 : 2);
+}
+static int term_line_has_secret(const char *s) {
+    int n = (int)kstrlen(s);
+    for (int i = 0; i < n; i++) if (s[i] != ' ' && term_hide_next(s, i)) return 1;
+    return 0;
+}
 static int term_started;
 static void term_open(void) {
     if (term_started) return;
@@ -390,10 +430,24 @@ static void term_key(char c) {
         if (c == 0x16) term_stop_fg(); else if (term_tqn < 128) term_tq[term_tqn++] = c;
         return;
     }
+    if (ask_on) {                                        /* password prompt: the screen shows *, the text is not logged */
+        if (c == 27) { ask_on = 0; ask_n = 0; for (int i = 0; i < 48; i++) ask_buf[i] = 0; puts("\n"); term_prompt(); return; }
+        if (c == '\n') { ask_buf[ask_n] = 0; term_newline(); acct_ask_done(); return; }
+        if (c == '\b' || c == 0x7F) { if (ask_n) { ask_n--; ask_buf[ask_n] = 0; term_putc('\b'); } return; }
+        if (c >= ' ' && c < 127 && ask_n < 47) { ask_buf[ask_n++] = c; term_putc('*'); }
+        return;
+    }
     if (tsh_key_hook && tsh_key_hook(c)) return;
-    if (c == '\n') { tlin[tlen] = 0; term_newline(); if (tsh_meta(tlin)) tsh_line(tlin); else run_cmd(tlin); tlen = 0; if (!term_fg_pid) term_prompt(); }
+    if (c == '\n') {
+        tlin[tlen] = 0; term_newline();
+        int secret = term_line_has_secret(tlin);
+        if (tsh_meta(tlin)) tsh_line(tlin); else run_cmd(tlin);
+        if (secret) { for (int i = 0; i < 128; i++) tlin[i] = 0; }
+        tlen = 0;
+        if (!term_fg_pid && !ask_on) term_prompt();
+    }
     else if (c == '\b') { if (tlen) { tlen--; term_putc('\b'); } }
-    else if (c >= ' ' && c < 127 && tlen < 120) { tlin[tlen++] = c; term_putc(c); }
+    else if (c >= ' ' && c < 127 && tlen < 120) { int hide = term_hide_next(tlin, tlen); tlin[tlen++] = c; term_putc(hide ? '*' : c); }
 }
 static void term_replay(void) {                       /* feed the type-ahead keys in once the program has finished */
     char q[128]; int n = term_tqn; for (int i = 0; i < n; i++) q[i] = term_tq[i];
@@ -1200,6 +1254,8 @@ static void launcher_click(int x, int y) {
  * A password is never stored as text: only a random salt and a SHA-256 hash of (salt + password),
  * stirred 2000 more times. The file .users holds that record. Old disks with a single .account
  * line are read once and turned into the first admin.
+ * The terminal and the lock screen show * while a password is typed. The text is wiped afterwards
+ * and is not written to the command history.
  * login_uid / login_admin are what getuid and the file checks look at. */
 #define NUSER 16
 typedef struct { char name[32]; uint32_t uid; uint8_t admin, has_pw, used; uint8_t salt[16], hash[32]; } User;
@@ -1384,10 +1440,17 @@ static int acct_cmd(char *line) {
     }
     if (kstarts(line, "adduser") && (line[7] == 0 || line[7] == ' ')) {
         const char *a = line + 7; while (*a == ' ') a++;
-        if (!*a) { puts("  usage: adduser [-a] NAME [PASSWORD]\n  -a makes an admin. The password is stored as a salted SHA-256 hash, never as text.\n"); return 1; }
+        if (!*a) { puts("  usage: adduser [-a] NAME [PASSWORD]\n  -a makes an admin. A missing password is asked for and shown as *.\n  It is stored as a salted SHA-256 hash, never as text.\n"); return 1; }
         int admin = 0;
         if (a[0] == '-' && a[1] == 'a' && (a[2] == ' ' || !a[2])) { admin = 1; a += 2; while (*a == ' ') a++; }
         char name[32], pw[48]; take2(a, name, 32, pw, 48);
+        if (!pw[0]) {
+            if (!login_admin) { puts("  only an admin can add users\n"); pw_wipe(pw, 48); return 1; }
+            if (!user_name_ok(name)) { puts("  use a name of letters, digits, _ or -\n"); pw_wipe(pw, 48); return 1; }
+            if (user_find(name) >= 0) { puts("  that name is already used\n"); pw_wipe(pw, 48); return 1; }
+            scpy(ask_name, name, 32); ask_admin = admin; ask_kind = 1; ask_step = 0; ask_n = 0; ask_buf[0] = 0; ask_on = 1;
+            pw_wipe(pw, 48); puts("  Password: "); return 1;
+        }
         char err[80]; int ok = user_add(name, pw, admin, err, 80);
         puts("  "); puts(err); if (ok) { puts(" "); puts(name); puts(admin ? " (admin)  home /home/" : "  home /home/"); puts(name); }
         putc(10); pw_wipe(pw, 48); return 1;
@@ -1395,6 +1458,11 @@ static int acct_cmd(char *line) {
     if (kstarts(line, "passwd") && (line[6] == 0 || line[6] == ' ')) {
         const char *a = line + 6; while (*a == ' ') a++;
         char p1[48], p2[48]; take2(a, p1, 48, p2, 48);
+        if (!p1[0]) {
+            ask_kind = 2; ask_n = 0; ask_name[0] = 0; ask_buf[0] = 0; ask_step = acct_has_pw ? 0 : 1; ask_on = 1;
+            puts(acct_has_pw ? "  Current password: " : "  New password: ");
+            return 1;
+        }
         int other = p1[0] ? user_find(p1) : -1;
         if (login_admin && other >= 0 && other != cur_user && p2[0] && !(acct_has_pw && acct_check(p1))) {
             if (p2[0] == '-' && !p2[1]) { user_set_pw(other, ""); puts("  password removed for "); puts(users[other].name); putc(10); }
@@ -1420,6 +1488,10 @@ static int acct_cmd(char *line) {
         int j = user_find(name);
         if (j < 0) { puts("  no such user\n"); pw_wipe(pw, 48); return 1; }
         if (j == cur_user) { puts("  already signed in as "); puts(acct_name); putc(10); pw_wipe(pw, 48); return 1; }
+        if (!pw[0] && users[j].has_pw && !login_admin) {
+            scpy(ask_name, name, 32); ask_kind = 3; ask_n = 0; ask_buf[0] = 0; ask_on = 1;
+            pw_wipe(pw, 48); puts("  Password: "); return 1;
+        }
         int ok = pw[0] ? user_pw_ok(j, pw) : (login_admin || !users[j].has_pw);
         if (!ok) { puts(pw[0] ? "  wrong password\n" : "  usage: su NAME PASSWORD\n"); pw_wipe(pw, 48); return 1; }
         user_apply(j); users_save();
@@ -1435,6 +1507,34 @@ static int acct_cmd(char *line) {
     }
     if (kstreq(line, "whoami")) { puts("  "); puts(acct_name); putc(10); return 1; }
     return 0;
+}
+/* the hidden prompt finished with Enter. The password is used once, then wiped. It is never printed. */
+static void acct_ask_done(void) {
+    ask_buf[ask_n] = 0;
+    if (ask_kind == 1) {
+        char err[80]; int ok = user_add(ask_name, ask_buf, ask_admin, err, 80);
+        puts("  "); puts(err); if (ok) { puts(" "); puts(ask_name); puts(ask_admin ? " (admin)  home /home/" : "  home /home/"); puts(ask_name); }
+        putc(10);
+    } else if (ask_kind == 3) {
+        int j = user_find(ask_name);
+        if (j >= 0 && user_pw_ok(j, ask_buf)) {
+            user_apply(j); users_save();
+            puts("  signed in as "); puts(acct_name); puts("  (id "); putu(login_uid); puts(login_admin ? ", admin)\n" : ")\n");
+        } else puts("  wrong password\n");
+    } else if (ask_kind == 2 && ask_step == 0) {
+        if (!acct_check(ask_buf)) { puts("  wrong current password\n"); }
+        else {
+            for (int i = 0; i < 48; i++) ask_buf[i] = 0;
+            ask_n = 0; ask_step = 1; puts("  New password: "); return;
+        }
+    } else if (ask_kind == 2) {
+        if (!ask_buf[0]) puts("  password left unchanged\n");
+        else { user_set_pw(cur_user, ask_buf); puts("  password changed (stored as a salted SHA-256 hash, never as text)\n"); }
+    }
+    ask_on = 0; ask_n = 0;
+    for (int i = 0; i < 48; i++) ask_buf[i] = 0;
+    for (int i = 0; i < 32; i++) ask_name[i] = 0;
+    term_prompt();
 }
 /* the Users page inside Settings: add and remove people. Passwords leave the box as soon as they are hashed. */
 static void set_note(const char *s, int bad) { scpy(set_msg, s, 80); set_bad = bad; }
@@ -1512,11 +1612,11 @@ static void set_users_key(char c) {
     if (c == 8 || c == 127) { if (*n) buf[--*n] = 0; return; }
     if (c >= 32 && c < 127 && *n < max) buf[(*n)++] = c;
 }
-static void lock_key(char c) {                       /* typing on the lock screen */
+static void lock_key(char c) {                       /* typing on the lock screen. The box shows *, and the text is wiped. */
     if (!acct_has_pw) { unlock(); return; }
-    if (c == 10) { pw_buf[pw_n] = 0; if (acct_check(pw_buf)) unlock(); else pw_err_t = ticks ? ticks : 1; pw_n = 0; return; }
-    if (c == 27) { pw_n = 0; return; }
-    if (c == 8) { if (pw_n) pw_n--; return; }
+    if (c == 10) { pw_buf[pw_n] = 0; int ok = acct_check(pw_buf); pw_wipe(pw_buf, 64); pw_n = 0; if (ok) unlock(); else pw_err_t = ticks ? ticks : 1; return; }
+    if (c == 27) { pw_wipe(pw_buf, 64); pw_n = 0; return; }
+    if (c == 8) { if (pw_n) { pw_n--; pw_buf[pw_n] = 0; } return; }
     if (c >= 32 && c < 127 && pw_n < 60) pw_buf[pw_n++] = c;
 }
 
@@ -1535,7 +1635,7 @@ static void draw_lock(int off) {
     glass(px, py, pw, 40, 20, 0xFFFFFF, 40, 255); rstroke(px, py, pw, 40, 20, 0xFFFFFF, 80);
     if (acct_has_pw) {
         int shake = (pw_err_t && ticks - pw_err_t < 30) ? (int)((ticks / 2) % 2 ? 8 : -8) : 0;
-        if (pw_n) { for (int i = 0; i < pw_n && i < 20; i++) aadisc(FW / 2 - pw_n * 7 + 7 + i * 14 + shake, py + 20, 4, 0xFFFFFF, 255); }
+        if (pw_n) { char stars[24]; int ns = pw_n > 20 ? 20 : pw_n; for (int i = 0; i < ns; i++) stars[i] = '*'; stars[ns] = 0; ftc(FW / 2 + shake, py + (40 - F_UI.h) / 2, stars, 0xFFFFFF, &F_UI); }
         else ftc(FW / 2 + shake, py + (40 - F_UI.h) / 2, "Type your password and press Enter", C_DIM, &F_UI);
         if (pw_err_t && ticks - pw_err_t < 200) ftc(FW / 2, py + 50, "Wrong password - try again", 0xFCA5A5, &F_UI);
     } else ftc(FW / 2, py + (40 - F_UI.h) / 2, "Click or press any key to unlock", C_TXT, &F_UI);

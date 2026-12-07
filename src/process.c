@@ -548,7 +548,7 @@ static int proc_sys(struct regs *r, int n) {
     case 85: case 305: {                                                 /* readlink(at): only /proc/self/exe */
         uint32_t up = n == 85 ? a : b, ub = n == 85 ? b : c, sz = n == 85 ? c : d;
         char t[64]; if (!ustr(up, t, 64)) return -14;
-        if (!kstreq(t, "/proc/self/exe")) return -2;
+        if (!kstreq(t, "/proc/self/exe")) return LNONE;          /* a real symlink is answered in linuxfs.c */
         uint32_t L = (uint32_t)kstrlen(lpexe[o]); if (L > sz) L = sz;
         if (!uok(ub, L)) return -14;
         kmemcpy((void *)(uintptr_t)ub, lpexe[o], L); return (int)L; }

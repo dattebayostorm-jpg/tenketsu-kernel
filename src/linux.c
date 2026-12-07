@@ -213,7 +213,7 @@ static int lin_build(int ti, const uint8_t *img, uint32_t size, int ac, char *co
     const char *who = acct_name[0] ? acct_name : "Tenketsu";
     scpy(env_home, "HOME=/home/", 80); scat(env_home, who);
     scpy(env_user, "USER=", 48); scat(env_user, who);
-    const char *envs[6] = { env_home, "PATH=/usb:/home:/bin:/", "TERM=dumb", "LANG=C", env_user, "SHELL=/usb/busybox" };
+    const char *envs[6] = { env_home, "PATH=/usb:/usr/bin:/bin:/home:/", "TERM=dumb", "LANG=C", env_user, "SHELL=/usb/busybox" };
     static uint32_t av[97], ev[65];
     if (ac > 96) ac = 96;
     if (ec > 64) ec = 64;

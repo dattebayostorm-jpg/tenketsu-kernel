@@ -1,0 +1,228 @@
+#!/usb/busybox sh
+# tpkg - install Debian bookworm i386 packages with BusyBox.
+#   tpkg update                 download and read the package index
+#   tpkg install NAME           fetch NAME and everything it Depends on
+#   tpkg remove NAME            delete the files recorded at install time
+#   tpkg list                   names that are installed
+# A .deb is kept only when its SHA256 matches the index. The password of a
+# signature is not involved: the hash is the check, and a mismatch is refused.
+
+ROOT=/var/lib/tpkg
+INDEX=$ROOT/index
+MIRROR=http://deb.debian.org/debian
+INDEX_URL=$MIRROR/dists/bookworm/main/binary-i386/Packages.xz
+
+# one index line: name, pool path, sha256, depends, pre-depends, provides
+find_line() {
+  awk -F '	' -v n="$1" '
+    function provides(field,    i, k, p, w) {
+      k = split(field, p, ",")
+      for (i = 1; i <= k; i++) {
+        split(p[i], w, " ")
+        sub(/^ */, "", w[1])
+        sub(/:.*/, "", w[1])
+        if (w[1] == n) return 1
+      }
+      return 0
+    }
+    $1 == n { exact = $0 }
+    !exact && provides($6) && virt == "" { virt = $0 }
+    END { if (exact != "") print exact; else if (virt != "") print virt }
+  ' "$INDEX"
+}
+
+# names to install first: the first alternative of each dependency that is in the index
+deps_of() {
+  printf '%s\n' "$1" | tr ',' '\n' | while IFS= read -r item; do
+    printf '%s\n' "$item" | tr '|' '\n' | while IFS= read -r alt; do
+      nm=$(printf '%s\n' "$alt" | sed 's/^ *//; s/ *$//; s/ .*//; s/(.*//; s/:.*//')
+      [ -n "$nm" ] || continue
+      if find_line "$nm" | awk 'NF { found = 1 } END { exit found ? 0 : 1 }'; then
+        printf '%s\n' "$nm"
+        break
+      fi
+    done
+  done
+}
+
+update() {
+  mkdir -p "$ROOT" || { echo "tpkg: cannot create $ROOT"; return 1; }
+  echo "tpkg: downloading the bookworm i386 package index"
+  if ! wget -q -O "$ROOT/Packages.xz" "$INDEX_URL"; then
+    wget -q -O "$ROOT/Packages.xz" "$INDEX_URL" || { echo "tpkg: could not download the package index"; return 1; }
+  fi
+  echo "tpkg: reading the package index"
+  unxz -c "$ROOT/Packages.xz" | awk '
+    BEGIN { OFS = "	" }
+    function flush() {
+      if (pkg != "") print pkg, file, sha, deps, pre, prov
+      pkg = ""; file = ""; sha = ""; deps = ""; pre = ""; prov = ""
+    }
+    /^$/ { flush(); next }
+    /^Package: / { pkg = $2 }
+    /^Filename: / { file = $2 }
+    /^SHA256: / { sha = $2 }
+    /^Depends: / { deps = substr($0, 10) }
+    /^Pre-Depends: / { pre = substr($0, 13) }
+    /^Provides: / { prov = substr($0, 10) }
+    END { flush() }
+  ' > "$ROOT/index.tmp"
+  if ! awk -F '	' '$1 == "hello" { found = 1; exit } END { exit found ? 0 : 1 }' "$ROOT/index.tmp"; then
+    echo "tpkg: the package index could not be read"
+    rm -f "$ROOT/index.tmp"
+    return 1
+  fi
+  mv "$ROOT/index.tmp" "$INDEX" || { echo "tpkg: could not store the index"; return 1; }
+  echo "TPKG-UPDATE-OK"
+}
+
+unpack_deb() {
+  local name line file sha deb url got data
+  name=$1
+  line=$2
+  file=$(printf '%s\n' "$line" | awk -F '	' '{ print $2 }')
+  sha=$(printf '%s\n' "$line" | awk -F '	' '{ print $3 }')
+  if [ -z "$file" ] || [ -z "$sha" ]; then
+    echo "tpkg: $name has no file or SHA256 in the index"
+    return 1
+  fi
+  deb="$ROOT/cache/${file##*/}"
+  url="$MIRROR/$file"
+  mkdir -p "$ROOT/cache" || return 1
+  echo "tpkg: downloading $name"
+  if ! wget -q -O "$deb" "$url"; then
+    wget -q -O "$deb" "$url" || { echo "tpkg: could not download $name"; rm -f "$deb"; return 1; }
+  fi
+  got=$(sha256sum "$deb" | awk '{ print $1 }')
+  if [ "$got" != "$sha" ]; then
+    echo "tpkg: SHA256 mismatch for $name (refusing to install)"
+    echo "tpkg: index $sha"
+    echo "tpkg: file  $got"
+    rm -f "$deb"
+    return 1
+  fi
+  echo "tpkg: sha256 ok $name"
+  rm -rf "$ROOT/unpack"
+  mkdir -p "$ROOT/unpack" || return 1
+  ( cd "$ROOT/unpack" && ar x "$deb" ) || { echo "tpkg: $name is not a deb archive"; return 1; }
+  data=
+  for c in data.tar.xz data.tar.gz data.tar.bz2 data.tar; do
+    if [ -f "$ROOT/unpack/$c" ]; then data=$c; break; fi
+  done
+  if [ -z "$data" ]; then
+    echo "tpkg: $name has no data.tar this system can unpack"
+    return 1
+  fi
+  mkdir -p "$ROOT/installed" || return 1
+  if ! tar -tf "$ROOT/unpack/$data" > "$ROOT/installed/$name"; then
+    echo "tpkg: cannot list the files in $name"
+    rm -f "$ROOT/installed/$name"
+    return 1
+  fi
+  if ! tar -C / -xf "$ROOT/unpack/$data"; then
+    echo "tpkg: cannot unpack $name"
+    rm -f "$ROOT/installed/$name"
+    return 1
+  fi
+  rm -rf "$ROOT/unpack"
+  echo "tpkg: unpacked $name"
+}
+
+install_one() {
+  local name line real pre deps d
+  name=$1
+  [ -n "$name" ] || return 0
+  line=$(find_line "$name")
+  if [ -z "$line" ]; then
+    echo "tpkg: no package named $name"
+    return 1
+  fi
+  real=$(printf '%s\n' "$line" | awk -F '	' '{ print $1 }')
+  [ -n "$real" ] || { echo "tpkg: no package named $name"; return 1; }
+  if [ -f "$ROOT/installed/$real" ]; then return 0; fi
+  if [ -f "$ROOT/pending/$real" ]; then return 0; fi
+  mkdir -p "$ROOT/pending" || return 1
+  : > "$ROOT/pending/$real"
+  pre=$(printf '%s\n' "$line" | awk -F '	' '{ print $5 }')
+  deps=$(printf '%s\n' "$line" | awk -F '	' '{ print $4 }')
+  for d in $(deps_of "$pre"); do
+    [ -n "$d" ] || continue
+    install_one "$d" || { rm -f "$ROOT/pending/$real"; return 1; }
+  done
+  for d in $(deps_of "$deps"); do
+    [ -n "$d" ] || continue
+    install_one "$d" || { rm -f "$ROOT/pending/$real"; return 1; }
+  done
+  unpack_deb "$real" "$line" || { rm -f "$ROOT/pending/$real"; return 1; }
+  rm -f "$ROOT/pending/$real"
+}
+
+install_cmd() {
+  local name
+  name=$1
+  if [ -z "$name" ]; then
+    echo "usage: tpkg install NAME"
+    return 1
+  fi
+  if [ ! -f "$INDEX" ]; then
+    update || return 1
+  fi
+  install_one "$name" || return 1
+  echo "TPKG-INSTALLED $name"
+}
+
+remove_cmd() {
+  local name list raw rel other used
+  name=$1
+  list="$ROOT/installed/$name"
+  if [ -z "$name" ] || [ ! -f "$list" ]; then
+    echo "tpkg: $name is not installed"
+    return 1
+  fi
+  while IFS= read -r raw; do
+    [ -n "$raw" ] || continue
+    case "$raw" in
+      */) continue ;;
+    esac
+    rel=$raw
+    rel=${rel#./}
+    case "$rel" in
+      ""|/*|*..*) continue ;;
+    esac
+    used=0
+    for other in "$ROOT/installed"/*; do
+      [ -f "$other" ] || continue
+      [ "$other" = "$list" ] && continue
+      if grep -F -q -x "$raw" "$other"; then used=1; break; fi
+    done
+    if [ "$used" = 0 ]; then rm -f "/$rel"; fi
+  done < "$list"
+  rm -f "$list"
+  echo "tpkg: removed $name"
+}
+
+list_cmd() {
+  local f any
+  any=0
+  mkdir -p "$ROOT/installed"
+  for f in "$ROOT/installed"/*; do
+    [ -f "$f" ] || continue
+    echo "${f##*/}"
+    any=1
+  done
+  if [ "$any" = 0 ]; then echo "tpkg: nothing installed"; fi
+}
+
+cmd=$1
+if [ -z "$cmd" ]; then
+  echo "usage: tpkg update | install NAME | remove NAME | list"
+  exit 1
+fi
+shift
+case "$cmd" in
+  update) update ;;
+  install) install_cmd "$1" ;;
+  remove) remove_cmd "$1" ;;
+  list) list_cmd ;;
+  *) echo "usage: tpkg update | install NAME | remove NAME | list"; exit 1 ;;
+esac

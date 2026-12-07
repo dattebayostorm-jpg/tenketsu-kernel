@@ -93,7 +93,7 @@ static int lpath(uint32_t ua, char *p) {
 }
 static int is_usb(const char *p) { return p[0] == '/' && p[1] == 'u' && p[2] == 's' && p[3] == 'b' && (p[4] == 0 || p[4] == '/'); }
 /* what is at this path?  1 TKFS, 3 FAT, 4 /dev/null, 1x terminal; 0 = missing */
-typedef struct { int kind, dir; uint32_t ino, clus, size, mtime, uid, mode; } LObj;   /* mode bit 16 set means the permission bits are real */
+typedef struct { int kind, dir, lnk; uint32_t ino, clus, size, mtime, uid, mode; } LObj;   /* mode bit 16 set means the permission bits are real; lnk = the path itself is a symlink */
 static int etc_id(const char *p) {
     if (kstreq(p, "/etc/hosts")) return 1;
     if (kstreq(p, "/etc/resolv.conf")) return 2;
@@ -103,8 +103,8 @@ static int etc_id(const char *p) {
     if (kstreq(p, "/etc/protocols")) return 6;
     return 0;
 }
-static int lfind(const char *p, LObj *o) {
-    o->kind = 0; o->dir = 0; o->ino = o->clus = o->size = o->mtime = o->uid = o->mode = 0;
+static int lfind_do(const char *p, LObj *o, int follow) {
+    o->kind = 0; o->dir = 0; o->lnk = 0; o->ino = o->clus = o->size = o->mtime = o->uid = o->mode = 0;
     int eid = etc_id(p);
     if (eid) { char tmp[480]; int n = etc_text(eid, tmp, 480); o->kind = 7; o->ino = (uint32_t)eid; o->size = n > 0 ? (uint32_t)n : 0; return 1; }
     if (kstreq(p, "/dev/null")) { o->kind = 4; return 1; }
@@ -115,13 +115,14 @@ static int lfind(const char *p, LObj *o) {
         o->kind = 3; o->dir = d; o->clus = c; o->size = sz; o->ino = loc; return 1;
     }
     if (!vfs_ok) return 0;
-    uint32_t ino = vfs_lookup(p); if (!ino) return 0;
+    uint32_t ino = follow ? vfs_lookup(p) : vfs_lookup_nofollow(p); if (!ino) return 0;
     Inode n; iget(ino, &n);
-    o->kind = 2; o->dir = n.type == IT_DIR; o->ino = ino; o->size = n.size; o->mtime = n.mtime;
+    o->kind = 2; o->dir = n.type == IT_DIR; o->lnk = n.type == IT_LNK; o->ino = ino; o->size = n.size; o->mtime = n.mtime;
     o->uid = n.uid;
-    { uint32_t perm = (n.mode & 0x8000u) ? (n.mode & 07777u) : (n.type == IT_DIR ? 0755u : 0644u); o->mode = 0x10000u | perm; }
+    { uint32_t perm = (n.mode & 0x8000u) ? (n.mode & 07777u) : (n.type == IT_DIR ? 0755u : n.type == IT_LNK ? 0777u : 0644u); o->mode = 0x10000u | perm; }
     return 1;
 }
+static int lfind(const char *p, LObj *o) { return lfind_do(p, o, 1); }
 static LFd *fdp(int fd) { if (fd < 0 || fd >= LFDN) return 0; LFd *f = &lfd[T[tcur].owner][fd]; return f->kind ? f : 0; }
 static int fd_new(int from) { LFd *t = lfd[T[tcur].owner]; for (int i = from; i < LFDN; i++) if (!t[i].kind) return i; return -24; }   /* EMFILE */
 static void lin_fds_init(int ti, const char *cwd) {
@@ -141,7 +142,8 @@ static uint32_t lmode(const LObj *o) {
     if (o->kind == 1 || o->kind == 4) return 0020666;
     if (o->kind == 7) return 0100644;                                   /* virtual /etc file */
     if (o->kind == 2) {
-        uint32_t perm = (o->mode & 0x10000u) ? (o->mode & 07777u) : (o->dir ? 0755u : 0644u);
+        uint32_t perm = (o->mode & 0x10000u) ? (o->mode & 07777u) : (o->dir ? 0755u : o->lnk ? 0777u : 0644u);
+        if (o->lnk) return 0120000u | perm;                             /* S_IFLNK */
         return (o->dir ? 0040000u : 0100000u) | perm;
     }
     return o->dir ? 0040755 : 0100644;
@@ -169,7 +171,7 @@ static int fill_statx(uint32_t ua, const LObj *o) {
     return 0;
 }
 static void fd_obj(const LFd *f, LObj *o) {
-    o->kind = f->kind; o->dir = f->dir; o->ino = f->ino; o->clus = f->clus; o->size = f->size; o->mtime = 0; o->uid = 0; o->mode = 0;
+    o->kind = f->kind; o->dir = f->dir; o->lnk = 0; o->ino = f->ino; o->clus = f->clus; o->size = f->size; o->mtime = 0; o->uid = 0; o->mode = 0;
     if (f->kind == 2) {
         Inode n; iget(f->ino, &n); o->size = n.size; o->mtime = n.mtime; o->uid = n.uid; o->dir = n.type == IT_DIR;
         uint32_t perm = (n.mode & 0x8000u) ? (n.mode & 07777u) : (n.type == IT_DIR ? 0755u : 0644u);
@@ -409,7 +411,7 @@ static int l_stat_path(uint32_t upath, uint32_t ua, int x, int dirfd, int flags)
         char t[4]; if (!ustr(upath, t, 4) || !t[0]) { LFd *f = fdp(dirfd); if (!f) return -9; fd_obj(f, &o); return fill_statx(ua, &o); }
     }
     char p[256]; if (!lpath(upath, p)) return -14;
-    if (!lfind(p, &o)) return -2;
+    if (!lfind_do(p, &o, (flags & 0x100) ? 0 : 1)) return -2;             /* 0x100 = AT_SYMLINK_NOFOLLOW */
     return x ? fill_statx(ua, &o) : fill_stat64(ua, &o);
 }
 /* a socket call that cannot finish yet sleeps; a receive timer that ran out is EAGAIN and does not wait again */
@@ -689,7 +691,8 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
         f->pos = (uint32_t)np;
         if (n == 140) { if (!uok(d, 8)) { R = -14; break; } lput64((uint8_t *)(uintptr_t)d, (uint64_t)np); R = 0; } else R = (int)np;
         break; }
-    case 195: case 196: R = l_stat_path(a, b, 0, -100, 0); break;      /* stat64, lstat64 (no links on our disks) */
+    case 195: R = l_stat_path(a, b, 0, -100, 0); break;                /* stat64: follow a symlink */
+    case 196: R = l_stat_path(a, b, 0, -100, 0x100); break;            /* lstat64: the link itself */
     case 197: f = fdp((int)a); if (!f) { R = -9; break; } fd_obj(f, &o); R = fill_stat64(b, &o); break;
     case 300: {                                                         /* fstatat64 */
         char t[4]; if ((d & 0x1000) && ustr(b, t, 4) && !t[0]) { f = fdp((int)a); if (!f) { R = -9; break; } fd_obj(f, &o); R = fill_stat64(c, &o); break; }
@@ -714,7 +717,7 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
     case 10: case 40: case 301: {                                       /* unlink, rmdir, unlinkat */
         uint32_t up = n == 301 ? b : a; int rmdir = n == 40 || (n == 301 && (c & 0x200));
         if (!lpath(up, p)) { R = -14; break; }
-        if (!lfind(p, &o)) { R = -2; break; }
+        if (!lfind_do(p, &o, 0)) { R = -2; break; }                     /* do not follow the last symlink */
         if (!path_may_search(p)) { R = -13; break; }
         { int pe = parent_may_write(p); if (pe) { R = pe; break; } }
         if (o.dir && !rmdir) { R = -21; break; }
@@ -729,7 +732,44 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
         { int e1 = parent_may_write(p), e2 = parent_may_write(q); if (e1) { R = e1; break; } if (e2) { R = e2; break; } }
         if (is_usb(p) || is_usb(q)) { R = (is_usb(p) && is_usb(q)) ? fat_rename(p, q) : -18; break; }   /* EXDEV across disks */
         R = vfs_rename(p, q) ? 0 : -2; break; }
-    case 85: case 305: R = -2; break;                                   /* readlink: no symbolic links (not even /proc/self/exe) */
+    case 83: {                                                          /* symlink(target, linkpath) */
+        char tgt[256], p[256];
+        if (!ustr(a, tgt, 256) || !lpath(b, p)) { R = -14; break; }
+        if (!tgt[0]) { R = -22; break; }
+        if (!vfs_ok || is_usb(p)) { R = -38; break; }
+        if (vfs_lookup_nofollow(p)) { R = -17; break; }                 /* EEXIST */
+        { int pe = parent_may_write(p); if (pe) { R = pe; break; } }
+        R = vfs_symlink(p, tgt) ? 0 : -28;
+        break; }
+    case 306: {                                                         /* symlinkat(target, dirfd, linkpath). dirfd is the current folder. */
+        char tgt[256];
+        if (!ustr(a, tgt, 256) || !lpath(c, p)) { R = -14; break; }
+        if (!tgt[0]) { R = -22; break; }
+        if (!vfs_ok || is_usb(p)) { R = -38; break; }
+        if (vfs_lookup_nofollow(p)) { R = -17; break; }
+        { int pe = parent_may_write(p); if (pe) { R = pe; break; } }
+        R = vfs_symlink(p, tgt) ? 0 : -28;
+        break; }
+    case 15: {                                                          /* chmod(path, mode). tar ignores a failure, but a stored mode lets exec see +x */
+        char p[256];
+        if (!lpath(a, p)) { R = -14; break; }
+        if (!vfs_ok || is_usb(p)) { R = 0; break; }
+        R = vfs_chmod(p, b) ? 0 : -2;
+        break; }
+    case 85: case 305: {                                                /* readlink(at): the link text, not the file it names. /proc/self/exe is handled earlier */
+        uint32_t up = n == 85 ? a : b, ub = n == 85 ? b : c, sz = n == 85 ? c : d;
+        char p[256];
+        if (!lpath(up, p)) { R = -14; break; }
+        if (!sz) { R = -22; break; }
+        if (!uok(ub, sz)) { R = -14; break; }
+        uint32_t ino = vfs_ok ? vfs_lookup_nofollow(p) : 0;
+        if (!ino) { R = -2; break; }
+        Inode ln; iget(ino, &ln);
+        if (ln.type != IT_LNK) { R = -22; break; }
+        uint32_t L = ln.size; if (L > sz) L = sz;
+        if (L && vfs_read(ino, 0, (void *)(uintptr_t)ub, L) != (int)L) { R = -5; break; }
+        R = (int)L;
+        break; }
     case 183: {                                                         /* getcwd */
         const char *cw = lcwd[T[tcur].owner]; uint32_t L = (uint32_t)kstrlen(cw) + 1;
         if (b < L) { R = -34; break; } if (!uok(a, L)) { R = -14; break; }

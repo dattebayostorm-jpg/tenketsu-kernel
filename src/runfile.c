@@ -54,8 +54,30 @@ static int run_file_cmd(char *line0) {
     } else if (size >= 2 && img[0] == 'M' && img[1] == 'Z') {
         pid = win_exec(img, size, nm, args);
         if (pid < 0) { puts("  "); puts(win_err); putc(10); }
+    } else if (size >= 2 && img[0] == '#' && img[1] == '!') {
+        /* #!/usb/busybox sh  — run the script with that interpreter */
+        char interp[160], iarg[64], extra[512];
+        uint32_t i = 2, k = 0;
+        while (i < size && (img[i] == ' ' || img[i] == '\t')) i++;
+        while (i < size && img[i] != ' ' && img[i] != '\t' && img[i] != '\n' && img[i] != '\r' && k < 159) interp[k++] = (char)img[i++];
+        interp[k] = 0;
+        while (i < size && (img[i] == ' ' || img[i] == '\t')) i++;
+        int ia = 0;
+        while (i < size && img[i] != '\n' && img[i] != '\r' && ia < 63) iarg[ia++] = (char)img[i++];
+        iarg[ia] = 0;
+        kfree(img); img = 0;
+        uint8_t *iimg = 0; uint32_t isize = 0; int idir = 0;
+        int ir = interp[0] ? run_file_load(interp, &iimg, &isize, &idir) : 0;
+        if (ir != 1 || idir || !iimg) { puts("  cannot run "); puts(interp[0] ? interp : "that script"); putc(10); if (iimg) kfree(iimg); return 1; }
+        extra[0] = 0;
+        if (iarg[0]) { scpy(extra, iarg, 512); scat(extra, " "); }
+        { int n = (int)kstrlen(extra); if (n < 500) scpy(extra + n, path, 512 - n); }
+        if (args && args[0]) { int n = (int)kstrlen(extra); if (n < 500) { extra[n++] = ' '; extra[n] = 0; scpy(extra + n, args, 512 - n); } }
+        pid = linux_exec_args(iimg, isize, interp, extra);
+        kfree(iimg);
+        if (pid < 0) { puts("  "); puts(lin_err); putc(10); return 1; }
     } else puts("  not a program: Tenketsu runs Linux (ELF) and Windows (.exe) program files\n");
-    kfree(img);
+    if (img) kfree(img);
     if (pid >= 0) {
         run_files_started++;
         dbg("run: started "); dbg(path); dbg("\n");

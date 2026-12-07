@@ -93,3 +93,9 @@ that installs real Debian i386 packages: `tpkg update` downloads the Debian book
 (using the file list it recorded). HTTPS is not needed (Debian mirrors serve http; .deb files are checked against the
 SHA256 in the index with busybox sha256sum - REQUIRED, refuse on mismatch). Test: `tpkg install hello` (GNU hello,
 tiny, dynamic) then `hello` prints "Hello, world!".
+
+## Job 8 extra (polish, small): hide passwords while typing
+`su`, `passwd`, `adduser` and the login screen must show `*` (or nothing) instead of the typed password in the
+Terminal (src/desktop.c / tsh.c and the users code). Never echo or log a password.
+Sockets (job 3) and shared libraries (job 7) are now on main, so busybox wget works inside Tenketsu.
+CI checks: poll at most every 3 minutes with `gh run list` / `gh run view ID --json status` (no `gh run watch`).

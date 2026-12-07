@@ -30,8 +30,12 @@ build/win32u.o: build/win32u.bin
 	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 win32u.bin win32u.o
 build/%.o: src/%.s
 	@mkdir -p build; as $(ASFLAGS) $< -o $@
-build/tenketsu.kernel: build/boot.o build/isr.o build/kernel.o $(WALLS) $(LINUXBINS) $(WINBINS) src/linker.ld
-	ld -m elf_x86_64 -z max-page-size=0x1000 -T src/linker.ld -o $@ build/boot.o build/isr.o build/kernel.o $(WALLS) $(LINUXBINS) $(WINBINS) $(LIBGCC)
+build/tpkg.o: tools/tpkg
+	@mkdir -p build
+	cp tools/tpkg build/tpkg
+	cd build && objcopy -I binary -O elf64-x86-64 -B i386:x86-64 tpkg tpkg.o
+build/tenketsu.kernel: build/boot.o build/isr.o build/kernel.o build/tpkg.o $(WALLS) $(LINUXBINS) $(WINBINS) src/linker.ld
+	ld -m elf_x86_64 -z max-page-size=0x1000 -T src/linker.ld -o $@ build/boot.o build/isr.o build/kernel.o build/tpkg.o $(WALLS) $(LINUXBINS) $(WINBINS) $(LIBGCC)
 	grub-file --is-x86-multiboot $@ && echo "multiboot OK"
 build/BOOTX64.EFI: boot/tkboot.c
 	@mkdir -p build; x86_64-w64-mingw32-gcc -O2 -ffreestanding -nostdlib -nostartfiles -fno-stack-protector -mno-red-zone -fshort-wchar -Wall -Wl,--subsystem,10 -e efi_main -o $@ $<

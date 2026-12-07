@@ -4,7 +4,7 @@ permissions: {contents: write}
 jobs:
   kernel:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Tools
@@ -28,6 +28,8 @@ jobs:
           gcc -m32 -O2 -o dynroot/dynmath tools/linux/dynmath.c -lm
           gcc -m32 -O2 -pthread -o dynroot/dynthread tools/linux/dynthread.c
           python3 tools/dyntest.py tenketsu-kernel.iso dynroot build/bb/busybox
+      - name: Package manager (tpkg install hello)
+        run: python3 tools/tpkgtest.py tenketsu-kernel.iso build/bb/busybox
       - name: Boot it in QEMU, use the desktop, record a video
         run: bash tools/demo.sh tenketsu-kernel.iso
       - name: USB keyboard and mouse test
@@ -58,7 +60,7 @@ jobs:
         run: make esp && python3 tools/installtest.py tenketsu-kernel.iso
       - name: USB stick package for real laptops (Tenketsu Boot + kernel)
         if: always()
-        run: if [ -f build/BOOTX64.EFI ] && [ -f build/kernel.elf ]; then rm -rf usb; mkdir -p usb/EFI/BOOT usb/tenketsu; cp build/BOOTX64.EFI usb/EFI/BOOT/; cp build/kernel.elf usb/tenketsu/; cp REAL-LAPTOP.md usb/; mkdir -p shots; (cd usb && zip -qr ../shots/tenketsu-usb.zip .); ls -la shots/tenketsu-usb.zip; fi
+        run: if [ -f build/BOOTX64.EFI ] && [ -f build/kernel.elf ]; then rm -rf usb; mkdir -p usb/EFI/BOOT usb/tenketsu; cp build/BOOTX64.EFI usb/EFI/BOOT/; cp build/kernel.elf usb/tenketsu/; cp tools/tpkg usb/tenketsu/tpkg; cp REAL-LAPTOP.md usb/; mkdir -p shots; (cd usb && zip -qr ../shots/tenketsu-usb.zip .); ls -la shots/tenketsu-usb.zip; fi
       - name: Memory map (GRUB and Tenketsu Boot)
         if: always()
         run: echo GRUB; grep -a -e '^memory' -e 'WARNING the kernel' /tmp/serial.log || true; echo TKBOOT; grep -a -e '^memory' -e 'WARNING the kernel' /tmp/bserial.log || true

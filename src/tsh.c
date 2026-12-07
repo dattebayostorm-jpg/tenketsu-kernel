@@ -195,7 +195,7 @@ static int tsh_extra(char *line) {
     return tsh_builtin(line, 0);
 }
 static int tsh_key(char c) {                               /* history on Up/Down; records lines on Enter */
-    if (c == '\n') { tlin[tlen] = 0; if (tlen) { if (thn == 32) { for (int i = 1; i < 32; i++) scpy(thist[i - 1], thist[i], 128); thn = 31; } scpy(thist[thn++], tlin, 128); } thpos = thn; return 0; }
+    if (c == '\n') { tlin[tlen] = 0; if (tlen && !term_line_has_secret(tlin)) { if (thn == 32) { for (int i = 1; i < 32; i++) scpy(thist[i - 1], thist[i], 128); thn = 31; } scpy(thist[thn++], tlin, 128); } thpos = thn; return 0; }
     if (c != K_UP && c != K_DOWN) return 0;
     if (!thn) return 1;
     if (c == K_UP) { if (thpos > 0) thpos--; } else { if (thpos < thn) thpos++; }
