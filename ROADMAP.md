@@ -71,10 +71,18 @@ build on every change (our CI already does this - keep growing it).
 
 ## Milestone 3 - Runs real software
 - [x] Run program files from the disk or a USB stick (`/usb/app args`, `./app`, `exec`): Linux ELF and Windows .exe
-- [~] Linux: ~100 system calls; normal glibc C programs built with `gcc -m32 -static` work (printf with floats, malloc/mmap, files, folders, opendir, time, pthreads + TLS; CI: 22/22 checks). Next: keyboard input for programs, fork/exec, pipes, sockets, signals -> BusyBox
+- [x] Linux: ~100 system calls; normal glibc C programs built with `gcc -m32 -static` work (printf with floats, malloc/mmap, files, folders, opendir, time, pthreads + TLS; CI: 22/22 checks). fork/exec/wait, pipes, signals, process groups and keyboard input for programs (terminal line discipline: echo, backspace, Enter, Ctrl+C, Ctrl+D, raw mode) all work; BusyBox shell runs - 13 of 14 CI checks pass. Next: sockets for programs.
 - [~] Windows: console programs done; next GUI windows (user32/gdi32), then SDL2 for 2D games
-- [x] Tenketsu SDK 0.1: `sdk/` with tenketsu.h (text, files, time, memory, threads), examples, Makefile, README; tenketsu-sdk.zip in the release (CI runs the examples from a USB disk). Next: SDK windows/graphics
+- [x] Tenketsu SDK 1.0: `sdk/` with tenketsu.h (printf/malloc/maths, files, processes, threads, windows/graphics, images, UI toolkit, sound, internet, notifications, system info), examples, Makefile, README; tenketsu-sdk.zip in the release (CI runs the examples from a USB disk).
 - [ ] Package format + App Store installs that survive restart
+
+## In progress (7 Dec 2026)
+- [~] FAT32 write (reader works; writing files to the USB stick next)
+- [~] Sockets for programs (TCP/UDP; today only `tk_http_get` / HTTP client)
+- [~] Copy-on-write fork (fork copies every page today)
+- [~] User accounts + permissions (passwords and names exist; multiple users, file permissions, sandboxing next)
+- [~] Installer to disk (with clear warnings; never formats a disk that has partitions or data)
+- [~] Ctrl+C in BusyBox (SIGINT reaches programs; job control / Ctrl+Z not yet)
 
 ## Milestone 4 - Safe enough to trust
 - [ ] HTTPS certificate checking
