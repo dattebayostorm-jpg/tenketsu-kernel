@@ -72,6 +72,7 @@ static const ExtApp EXT_PW[NPW] = {
 };
 static void pw_register(void) { pw_base = napp; ext_register(EXT_PW, NPW); }
 /* desktop loop: open windows programs asked for; release windows whose program is gone */
+static void sdk_desktop_tick(void);
 static void pw_desktop_tick(void) {
     sdk_desktop_tick();
     if (pw_base < 0) return;

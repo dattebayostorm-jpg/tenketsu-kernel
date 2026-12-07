@@ -196,7 +196,7 @@ static void sig_kill_proc(int o, int s) {
     if (T[o].state == T_FREE || T[o].state == T_ZOMBIE) return;
     T[o].sig = s;
     task_kill(o, 128 + s);
-    dbg("signal: "); dbg(T[o].name); dbgn(" stopped by signal ", (uint32_t)s);
+    dbg("signal: "); dbg(T[o].name); dbgn(" stopped, pid ", (uint32_t)T[o].pid); dbgn("  by signal ", (uint32_t)s);
 }
 /* the lowest pending signal this task may take now (0 = none) */
 static int sig_pick(int i, uint64_t mask) {
@@ -243,6 +243,7 @@ static void sig_deliver(int i, struct regs *f, int s) {
     f->rip = handler; f->rsp = base; f->rax = (uint32_t)s; f->rdx = info; f->rcx = save;
     f->rflags &= ~0x400ull;                          /* direction flag clear, like Linux */
     sigs_delivered++;
+    dbg("signal: handler for "); dbgn("signal ", (uint32_t)s); dbgn("  in pid ", (uint32_t)T[o].pid);
 }
 /* the scheduler is about to resume program n (its address space is active) */
 static void sig_switch_in(int n, struct regs *f) {
@@ -503,6 +504,8 @@ static int proc_sys(struct regs *r, int n) {
     case 238: return l_kill((int)a, (int)b, 1);                          /* tkill */
     case 270: return l_kill((int)b, (int)c, 1);                          /* tgkill */
     case 27: return 0;                                                   /* alarm: not yet */
+    case 172: if (a == 15) { char t[17]; if (ustr(b, t, 17)) scpy(T[o].name, t, 32); } return 0;   /* prctl: PR_SET_NAME; others accepted */
+    case 187: case 239: return -38;                                      /* sendfile: programs fall back to read + write */
     case 64: return T[o].ppid;                                           /* getppid */
     case 57: {                                                           /* setpgid */
         int k = a ? task_find((int)a) : o; if (k <= 0) return -3;

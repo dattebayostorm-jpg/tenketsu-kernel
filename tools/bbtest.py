@@ -87,7 +87,7 @@ typ("exit\n"); time.sleep(3)
 typ("procs\n"); time.sleep(1)
 q.terminate(); time.sleep(2)
 L = log()
-keep = [l for l in L.splitlines() if any(x in l for x in ("BB-", "n1n2n3", "tty-input", "BusyBox v", "linux: unknown", "crashed", "signal:", "exec:"))]
+keep = [l for l in L.splitlines() if any(x in l for x in ("BB-", "n1n2n3", "tty-input", "BusyBox v", "linux: unknown", "crashed", "signal:", "exec:", "task:"))]
 print("\n".join(keep[-80:]))
 unknown = sorted(set(l.split("call ")[-1] for l in L.splitlines() if "linux: unknown system call" in l))
 print("system calls BusyBox asked for that Tenketsu doesn't have yet:", unknown)
