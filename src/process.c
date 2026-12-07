@@ -168,13 +168,35 @@ static int tty_read(uint32_t buf, uint32_t n) {
     if (sig_interrupt()) return -4;
     return lblock();
 }
+/* glibc 2.42+ asks "is this a terminal?" with TCGETS2 (termios2), not the old TCGETS.
+   The number is _IOR/_IOW('T', nr, struct termios2): type 'T', nr 0x2A..0x2D, size in bits 16..29.
+   termios2 is the old 36-byte termios plus input and output speed. isatty only cares that the call succeeds;
+   if it fails, ash decides it is not interactive and SIGINT kills the shell instead of returning to the prompt. */
+static int tty_termios2(uint32_t req, uint32_t arg) {
+    if (((req >> 8) & 0xFF) != (uint32_t)'T') return -25;
+    uint32_t nr = req & 0xFF, sz = (req >> 16) & 0x3FFF, dir = req >> 30;
+    if (nr < 0x2A || nr > 0x2D || sz < 36 || sz > 256) return -25;
+    if (!uok(arg, sz)) return -14;
+    uint8_t *b = (uint8_t *)(uintptr_t)arg;
+    if (dir == 2 && nr == 0x2A) {                    /* TCGETS2 */
+        kmemcpy(b, tty_tio, 36);
+        for (uint32_t i = 36; i < sz; i++) b[i] = 0;
+        if (sz >= 44) { b[36] = 15; b[40] = 15; }    /* B38400, a normal terminal speed */
+        return 0;
+    }
+    if (dir == 1 && nr >= 0x2B) {                    /* TCSETS2 / TCSETSW2 / TCSETSF2 */
+        kmemcpy(tty_tio, b, 36);
+        return 0;
+    }
+    return -25;
+}
 static int tty_ioctl(uint32_t req, uint32_t arg) {
     tty_chk();
     if (req == 0x5401) { if (!uok(arg, 36)) return -14; kmemcpy((void *)(uintptr_t)arg, tty_tio, 36); return 0; }                 /* TCGETS */
     if (req == 0x5402 || req == 0x5403 || req == 0x5404) { if (!uok(arg, 36)) return -14; kmemcpy(tty_tio, (const void *)(uintptr_t)arg, 36); return 0; }   /* TCSETS(W/F) */
     if (req == 0x541B) { if (!uok(arg, 4)) return -14; *(uint32_t *)(uintptr_t)arg = tty_qw - tty_qr; return 0; }                /* FIONREAD */
     if (req == 0x540F || req == 0x5410) return -25;  /* TIOCGPGRP / TIOCSPGRP: no job control yet (shells turn it off) */
-    return -25;
+    return tty_termios2(req, arg);
 }
 
 /* ---------------------------------------------------------------- signals */
