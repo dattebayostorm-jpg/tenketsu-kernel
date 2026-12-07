@@ -191,16 +191,24 @@ static void task_launched(int pid, int bg) {
 }
 static void task_foreground(int pid) { int i = task_find(pid); if (i > 0) { T[i].fg = 1; term_fg_pid = pid; } }
 static int tasks_cmd(char *line) {
-    if (kstreq(line, "tasks") || kstreq(line, "top")) {
-        puts("  PID   STATE     PAGES  CPU ms  NAME\n");
+    if (kstreq(line, "tasks") || kstreq(line, "top") || kstreq(line, "procs")) {
+        puts("  PID   STATE     PAGES  SHARED  CPU ms  NAME\n");
         for (int i = 0; i < NTASK; i++) {
             if (T[i].state == T_FREE) continue;
             puts("  "); putu((uint32_t)T[i].pid); puts(T[i].pid < 10 ? "     " : T[i].pid < 100 ? "    " : "   ");
             puts(T[i].state == T_READY ? "running   " : T[i].state == T_SLEEP ? "sleeping  " : "finished  ");
-            uint32_t pg = i ? (uint32_t)vspaces[i].nframes : 0; putu(pg); puts(pg < 10 ? "      " : pg < 100 ? "     " : "    ");
+            uint32_t pg = (i && T[i].owner == i) ? (uint32_t)vspaces[i].nframes : 0;
+            uint32_t sh = (i && T[i].owner == i) ? (uint32_t)vm_shared_pages(&vspaces[i]) : 0;
+            putu(pg); puts(pg < 10 ? "      " : pg < 100 ? "     " : "    ");
+            putu(sh); puts(sh < 10 ? "       " : sh < 100 ? "      " : "     ");
             putu(T[i].cpu_ticks * 10); puts("     "); puts(T[i].name); putc(10);
         }
         puts("  task switches so far: "); putu(ctx_switches); puts("   threads started: "); putu(threads_started); putc(10);
+        puts("  copy-on-write: "); putu(vm_cow_shared); puts(" pages shared, ");
+        putu(pmm_shared_now); puts(" still shared, "); putu(vm_cow_copies); puts(" copied on write\n");
+        dbgn("task: copy-on-write pages shared ", vm_cow_shared);
+        dbgn("task: copy-on-write still shared ", pmm_shared_now);
+        dbgn("task: copy-on-write copied ", vm_cow_copies);
         return 1;
     }
     if (kstarts(line, "kill ")) {

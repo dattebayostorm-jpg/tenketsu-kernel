@@ -1921,6 +1921,7 @@ void kmain(uint32_t magic, struct mb_info *mb) {
     stack_guard_init();
     task_init();
     pmm_init();
+    vm_wp();                                          /* kernel writes to a shared page must fault and copy it */
     if (ok && (mb->flags & (1 << 12)) && mb->fb_type == 1 && mb->fb_bpp == 32 && mb->fb_addr < 0xFFFFFFFFull) {
         fb = (uint32_t *)(uint32_t)mb->fb_addr; FW = (int)mb->fb_width; FH = (int)mb->fb_height; FPITCH = (int)(mb->fb_pitch / 4);
         desktop();
