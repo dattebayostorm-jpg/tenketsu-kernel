@@ -8,7 +8,7 @@ CC ?= gcc
 SDKFLAGS = -m32 -static -nostdlib -fno-pie -no-pie -fno-stack-protector -fno-builtin -fno-tree-loop-distribute-patterns \
            -fno-asynchronous-unwind-tables -O2 -Wall -Wno-misleading-indentation -Wl,--build-id=none -I include
 LIBS = -lgcc
-EXAMPLES = hello files threads balls sketch selftest uidemo piano fetch procs imageview sysmon
+EXAMPLES = hello files threads balls sketch selftest uidemo piano fetch procs imageview sysmon usbwrite
 
 all: $(addprefix out/,$(EXAMPLES)) $(if $(APP),out/$(APP))
 

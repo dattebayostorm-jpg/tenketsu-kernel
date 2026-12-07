@@ -151,7 +151,7 @@ static int bulk(UDev *d, int dci, Ring *r, void *buf, uint32_t len) {
     if (!wait_flag(&d->xfer_done)) return -1;
     return (d->xfer_cc == 1 || d->xfer_cc == 13) ? (int)(len - d->xfer_left) : -1;
 }
-static uint8_t *msd_io;
+static uint8_t *msd_io, *msd_bounce;
 static int scsi(UDev *d, const uint8_t *cb, int cbl, void *data, uint32_t len, int in) {
     uint8_t *cbw = msd_io; for (int i = 0; i < 31; i++) cbw[i] = 0;
     cbw[0] = 'U'; cbw[1] = 'S'; cbw[2] = 'B'; cbw[3] = 'C';
@@ -165,12 +165,25 @@ static int scsi(UDev *d, const uint8_t *cb, int cbl, void *data, uint32_t len, i
 }
 static int usb_disk_read(uint32_t lba, uint8_t *buf, int count) {
     if (!usb_msd) return 0;
-    static uint8_t *bounce; if (!bounce) bounce = kmalloc_a(64 * 512, 64);
+    if (!msd_bounce) msd_bounce = kmalloc_a(64 * 512, 64);
     while (count > 0) {
         int n = count > 64 ? 64 : count;
         uint8_t cb[10] = { 0x28, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba, 0, (uint8_t)(n >> 8), (uint8_t)n, 0 };
-        if (!scsi(usb_msd, cb, 10, bounce, (uint32_t)n * 512, 1)) return 0;
-        kmemcpy(buf, bounce, (uint32_t)n * 512);
+        if (!scsi(usb_msd, cb, 10, msd_bounce, (uint32_t)n * 512, 1)) return 0;
+        kmemcpy(buf, msd_bounce, (uint32_t)n * 512);
+        buf += n * 512; lba += (uint32_t)n; count -= n;
+    }
+    return 1;
+}
+/* SCSI WRITE(10): same 64-sector bounce buffer as the read path, data direction host -> device */
+static int usb_disk_write(uint32_t lba, uint8_t *buf, int count) {
+    if (!usb_msd) return 0;
+    if (!msd_bounce) msd_bounce = kmalloc_a(64 * 512, 64);
+    while (count > 0) {
+        int n = count > 64 ? 64 : count;
+        uint8_t cb[10] = { 0x2A, 0, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba, 0, (uint8_t)(n >> 8), (uint8_t)n, 0 };
+        kmemcpy(msd_bounce, buf, (uint32_t)n * 512);
+        if (!scsi(usb_msd, cb, 10, msd_bounce, (uint32_t)n * 512, 0)) return 0;
         buf += n * 512; lba += (uint32_t)n; count -= n;
     }
     return 1;

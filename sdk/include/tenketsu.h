@@ -48,7 +48,7 @@ static inline const char *tk_error_text(int e) {
     case 9: return "bad file number"; case 10: return "no child process"; case 11: return "try again";
     case 12: return "out of memory"; case 13: return "permission denied"; case 14: return "bad address";
     case 17: return "already exists"; case 20: return "not a folder"; case 21: return "is a folder"; case 22: return "invalid argument";
-    case 24: return "too many open files"; case 28: return "disk full"; case 30: return "read-only (the USB stick)";
+    case 24: return "too many open files"; case 28: return "disk full"; case 30: return "read-only filesystem";
     case 32: return "broken pipe"; case 38: return "not supported here"; case 39: return "folder not empty";
     default: return "error";
     }
@@ -257,7 +257,7 @@ static inline void tk_now(tk_date *d) {
     d->year = (int)(yoe + era * 400) + (d->month <= 2);
 }
 
-/* ================================================================ 6. files + folders (Tenketsu's disk; /usb read-only) */
+/* ================================================================ 6. files + folders (Tenketsu's disk and /usb) */
 #define TK_READ   0
 #define TK_WRITE  (1 | 0x40 | 0x200)        /* write-only, create, truncate */
 #define TK_APPEND (1 | 0x40 | 0x400)        /* write-only, create, append */

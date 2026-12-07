@@ -3,7 +3,7 @@
  * The system calls a normal C program built with glibc (gcc -m32 -static) needs:
  *  - files: open/openat/close/read/write/readv/writev/pread/pwrite/lseek/_llseek, stat64/fstat64/fstatat64/statx,
  *    getdents64, mkdir, unlink, rmdir, rename, access, getcwd, chdir, dup/dup2/dup3, fcntl, ioctl (terminal size)
- *    Files live on Tenketsu's own disk (TKFS2) or, read-only, on a FAT32 USB stick under /usb.
+ *    Files live on Tenketsu's own disk (TKFS2) or on a FAT32 USB stick under /usb.
  *  - memory: mmap2/mmap (anonymous and private file maps; pages arrive on first touch), munmap, mprotect, madvise
  *  - thread-local storage: set_thread_area gives each thread its own GS segment (GDT slot 8); clone CLONE_SETTLS
  *  - time: clock_gettime(64), clock_getres, gettimeofday, clock_nanosleep(64)
@@ -87,9 +87,9 @@ static int lfind(const char *p, LObj *o) {
     if (kstreq(p, "/dev/null")) { o->kind = 4; return 1; }
     if (kstreq(p, "/dev/tty") || kstreq(p, "/dev/stdout") || kstreq(p, "/dev/stderr") || kstreq(p, "/dev/stdin")) { o->kind = 1; return 1; }
     if (is_usb(p)) {
-        uint32_t c, sz; int d;
-        if (!fat_lookup(p, &c, &sz, &d)) return 0;
-        o->kind = 3; o->dir = d; o->clus = c; o->size = sz; return 1;
+        uint32_t c, sz, loc; int d;
+        if (!fat_lookup2(p, &c, &sz, &d, &loc)) return 0;
+        o->kind = 3; o->dir = d; o->clus = c; o->size = sz; o->ino = loc; return 1;
     }
     if (!vfs_ok) return 0;
     uint32_t ino = vfs_lookup(p); if (!ino) return 0;
@@ -157,7 +157,13 @@ static int l_write(int fd, uint32_t buf, uint32_t n) {
     if (f->kind == 1) { term_write((const char *)(uintptr_t)buf, n); return (int)n; }
     if (f->kind == 4) return (int)n;
     if (f->kind == 5) return pipe_write(f, buf, n);
-    if (f->kind != 2) return -30;                                     /* EROFS: the USB stick is read-only */
+    if (f->kind == 3) {                                               /* FAT32 on /usb */
+        if (f->flags & 0x400) f->pos = f->size;                       /* O_APPEND */
+        int r = fat_write(&f->clus, &f->size, f->ino, f->pos, (const uint8_t *)(uintptr_t)buf, n);
+        if (r > 0) f->pos += (uint32_t)r;
+        return r;
+    }
+    if (f->kind != 2) return -30;                                     /* EROFS */
     if (f->flags & 0x400) f->pos = vfs_size(f->ino);                   /* O_APPEND */
     int r = vfs_write(f->ino, f->pos, (const void *)(uintptr_t)buf, n);
     if (r > 0) f->pos += (uint32_t)r;
@@ -170,14 +176,20 @@ static int l_open(uint32_t upath, uint32_t flags) {
     if (have && creat && excl) return -17;                             /* EEXIST */
     if (!have) {
         if (!creat) return -2;                                         /* ENOENT */
-        if (is_usb(p)) return -30;
-        if (!vfs_ok) return -30;
-        uint32_t ino = vfs_create(p, IT_FILE); if (!ino) return -2;
-        if (!lfind(p, &o)) return -2;
+        if (is_usb(p)) {
+            uint32_t c, loc; int cr = fat_create(p, 0, &c, &loc);
+            (void)c; (void)loc;
+            if (cr < 0) return cr;
+            if (!lfind(p, &o)) return -5;
+        } else {
+            if (!vfs_ok) return -30;
+            uint32_t ino = vfs_create(p, IT_FILE); if (!ino) return -2;
+            if (!lfind(p, &o)) return -2;
+        }
     }
     if (wantdir && !o.dir) return -20;                                  /* ENOTDIR */
     if (o.dir && acc) return -21;                                       /* EISDIR */
-    if (o.kind == 3 && (acc || trunc)) return -30;
+    if (o.kind == 3 && trunc && acc && !o.dir) { int tr = fat_truncate(&o.clus, &o.size, o.ino); if (tr < 0) return tr; }
     if (o.kind == 2 && trunc && acc && !o.dir) { vfs_truncate(o.ino); o.size = 0; }
     int fd = fd_new(0); if (fd < 0) return fd;
     LFd *f = &lfd[T[tcur].owner][fd];
@@ -352,20 +364,22 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
     case 39: case 296: {                                                /* mkdir, mkdirat */
         if (!lpath(n == 39 ? a : b, p)) { R = -14; break; }
         if (lfind(p, &o)) { R = -17; break; }
-        if (is_usb(p) || !vfs_ok) { R = -30; break; }
+        if (is_usb(p)) { uint32_t c, loc; R = fat_create(p, 1, &c, &loc); (void)c; (void)loc; break; }
+        if (!vfs_ok) { R = -30; break; }
         R = vfs_create(p, IT_DIR) ? 0 : -2; break; }
     case 10: case 40: case 301: {                                       /* unlink, rmdir, unlinkat */
         uint32_t up = n == 301 ? b : a; int rmdir = n == 40 || (n == 301 && (c & 0x200));
         if (!lpath(up, p)) { R = -14; break; }
         if (!lfind(p, &o)) { R = -2; break; }
-        if (o.kind != 2) { R = -30; break; }
         if (o.dir && !rmdir) { R = -21; break; }
         if (!o.dir && rmdir) { R = -20; break; }
+        if (o.kind == 3) { R = fat_unlink(p, rmdir); break; }
+        if (o.kind != 2) { R = -30; break; }
         int k = vfs_unlink(p); R = k == 1 ? 0 : k < 0 ? -39 : -2; break; }
     case 38: case 302: case 353: {                                      /* rename, renameat, renameat2 */
         char q[256];
         if (!lpath(n == 38 ? a : b, p) || !lpath(n == 38 ? b : d, q)) { R = -14; break; }
-        if (is_usb(p) || is_usb(q)) { R = -30; break; }
+        if (is_usb(p) || is_usb(q)) { R = (is_usb(p) && is_usb(q)) ? fat_rename(p, q) : -18; break; }   /* EXDEV across disks */
         R = vfs_rename(p, q) ? 0 : -2; break; }
     case 85: case 305: R = -2; break;                                   /* readlink: no symbolic links (not even /proc/self/exe) */
     case 183: {                                                         /* getcwd */

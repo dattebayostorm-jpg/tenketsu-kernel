@@ -76,7 +76,11 @@ int main(int argc, char **argv) {
     if (u) { if (!fgets(ub, sizeof ub, u)) ub[0] = 0; fclose(u); }
     printf("  /usb/readme.txt: %s", ub[0] ? ub : "(missing)\n");
     check("read a file on the USB disk", strncmp(ub, "Tenketsu USB test", 17) == 0);
-    check("USB disk is read-only", fopen("/usb/new.txt", "w") == NULL);
+    FILE *nw = fopen("/usb/cprog-w.txt", "w");
+    int wok = nw && fputs("ok\n", nw) >= 0;
+    if (nw) fclose(nw);
+    if (wok) unlink("/usb/cprog-w.txt");
+    check("write and remove a file on the USB disk", wok && access("/usb/cprog-w.txt", F_OK) != 0);
 
     time_t now = time(NULL); struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0); usleep(200000); clock_gettime(CLOCK_MONOTONIC, &t1);

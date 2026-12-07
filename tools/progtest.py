@@ -95,10 +95,12 @@ shot("97-exe-from-usb")
 typ("clear\n"); time.sleep(0.5)
 typ("ls /usb\n"); time.sleep(1); typ("linux\n"); time.sleep(1)
 shot("98-program-files")
+typ("clear\n"); time.sleep(0.5)
+typ("/usb/usbwrite\n"); wait_for("USB WRITE TEST", 90); time.sleep(1)
 q.terminate(); time.sleep(2)
 L = log()
 keep = [l for l in L.splitlines() if l.startswith(("  [", "  argv", "  sqrt", "  notes", "  /usb", "  time()", "  4 threads", "GLIBC", "Hello from", "SDK", "  wrote", "  read back",
-        "  argument", "run:", "SDK GFX", "SDK SKETCH", "SDK ", "  PASS", "  FAIL", "  now:", "  system:", "child ", "worker", "the worker", "got ", "page title", "linux: unknown", "user program crashed", "task:"))]
+        "  argument", "run:", "SDK GFX", "SDK SKETCH", "SDK ", "  PASS", "  FAIL", "USB WRITE", "  now:", "  system:", "child ", "worker", "the worker", "got ", "page title", "linux: unknown", "user program crashed", "task:"))]
 print("\n".join(keep))
 glibc = "GLIBC TEST PASSED" in L
 print("glibc C program passed every check:", glibc)
@@ -114,3 +116,13 @@ print("Tenketsu SDK programs OK:", all(x in L for x in ("SDK HELLO OK", "SDK FIL
 exe_started = "run: started /usb/bench.exe" in L
 crashed = "user program crashed" in L.split("run: started /usb/bench.exe")[-1] if exe_started else True
 print("Windows .exe from the USB disk ran:", exe_started and not crashed)
+print("USB write test:", "USB WRITE TEST PASSED" in L)
+fs = subprocess.run(["fsck.fat", "-n", "/tmp/pfat.img"], capture_output=True, text=True)
+print(fs.stdout, end="" if fs.stdout.endswith("\n") or not fs.stdout else "\n")
+if fs.stderr: print(fs.stderr, end="" if fs.stderr.endswith("\n") else "\n")
+mt = subprocess.run(["mtype", "-i", "/tmp/pfat.img", "::/renamed.txt"], capture_output=True, text=True)
+print(mt.stdout, end="" if mt.stdout.endswith("\n") or not mt.stdout else "\n")
+if mt.stderr: print(mt.stderr, end="" if mt.stderr.endswith("\n") else "\n")
+md = subprocess.run(["mdir", "-i", "/tmp/pfat.img", "::/newdir"], capture_output=True, text=True)
+print(md.stdout, end="" if md.stdout.endswith("\n") or not md.stdout else "\n")
+if md.stderr: print(md.stderr, end="" if md.stderr.endswith("\n") else "\n")
