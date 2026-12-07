@@ -17,6 +17,10 @@ typedef struct { uint16_t type, links; uint32_t size, mtime, ctime, direct[12], 
 typedef struct { uint32_t ino; uint8_t type, nlen; char name[58]; } Dirent;                                          /* 64 bytes */
 enum { IT_FREE = 0, IT_FILE = 1, IT_DIR = 2 };
 static Super sb; static int vfs_ok;
+static uint32_t vfs_lba;                            /* sector where block 0 lives (0 = the whole disk, else a GPT partition) */
+/* Tenketsu data partition: 544B4653-3200-4B54-A000-54454E4B4554 */
+static const uint8_t TKFS_GUID[16] = { 0x53, 0x46, 0x4B, 0x54, 0x00, 0x32, 0x54, 0x4B, 0xA0, 0x00, 0x54, 0x45, 0x4E, 0x4B, 0x45, 0x54 };
+static int vfs_tkfs_guid(const uint8_t *g) { for (int i = 0; i < 16; i++) if (g[i] != TKFS_GUID[i]) return 0; return 1; }
 static uint32_t cwd_ino = 1; static char cwd_path[256] = "/";
 static uint32_t vfs_reads, vfs_writes;
 
@@ -26,7 +30,7 @@ static uint8_t *bc_data; static uint32_t bc_blk[BC_N]; static uint8_t bc_valid[B
 static int blk_read(uint32_t b, uint8_t *out) {
     int k = (int)(b % BC_N);
     if (bc_valid[k] && bc_blk[k] == b) { kmemcpy(out, bc_data + k * BS, BS); return 1; }
-    if (!ata_rw_n(b * 8, out, 8, 0)) return 0;
+    if (!ata_rw_n(vfs_lba + b * 8, out, 8, 0)) return 0;
     vfs_reads++;
     kmemcpy(bc_data + k * BS, out, BS); bc_blk[k] = b; bc_valid[k] = 1;
     return 1;
@@ -34,11 +38,12 @@ static int blk_read(uint32_t b, uint8_t *out) {
 static int blk_write(uint32_t b, const uint8_t *in) {
     int k = (int)(b % BC_N);
     kmemcpy(bc_data + k * BS, in, BS); bc_blk[k] = b; bc_valid[k] = 1;
-    if (!ata_rw_n(b * 8, (uint8_t *)in, 8, 1)) return 0;
+    if (!ata_rw_n(vfs_lba + b * 8, (uint8_t *)in, 8, 1)) return 0;
     vfs_writes++;
     return 1;
 }
 static uint8_t vb[BS], vb2[BS];                     /* scratch blocks (the file system runs on the desktop task) */
+static void vfs_cache_clear(void) { for (int i = 0; i < BC_N; i++) bc_valid[i] = 0; }
 static void sb_save(void) { for (int i = 0; i < BS; i++) vb[i] = 0; kmemcpy(vb, &sb, sizeof(sb)); blk_write(0, vb); }
 
 /* ---------------------------------------------------------------- block + inode allocation */
@@ -250,6 +255,29 @@ static int vfs_mount(void) {
     if (s.magic != TK2_MAGIC) return 0;
     sb = s; vfs_ok = 1; return 1;
 }
+/* a disk the installer built: protective MBR in sector 0, TKFS2 at the start of its own partition */
+static int vfs_mount_gpt(void) {
+    uint8_t s[512];
+    vfs_lba = 0;
+    if (!ata_rw_n(1, s, 1, 0)) return 0;
+    if (!(s[0] == 'E' && s[1] == 'F' && s[2] == 'I' && s[3] == ' ' && s[4] == 'P' && s[5] == 'A' && s[6] == 'R' && s[7] == 'T')) return 0;
+    uint32_t elba = rd32(s + 72), n = rd32(s + 80), esz = rd32(s + 84);
+    if (!elba || esz < 128 || esz > 512 || !n || n > 128) return 0;
+    uint32_t per = 512 / esz;
+    uint8_t ent[512];
+    for (uint32_t i = 0; i < n; i++) {
+        if (i % per == 0 && !ata_rw_n(elba + i / per, ent, 1, 0)) return 0;
+        const uint8_t *e = ent + (i % per) * esz;
+        if (!vfs_tkfs_guid(e)) continue;
+        uint32_t start = rd32(e + 32), end = rd32(e + 40);
+        if (!start || end < start) continue;
+        vfs_lba = start;
+        vfs_cache_clear();                                  /* block 0 was the MBR; the partition has its own block 0 */
+        if (vfs_mount()) return 1;
+        vfs_lba = 0; vfs_cache_clear();
+    }
+    return 0;
+}
 static void vfs_home(void) { uint32_t h = vfs_lookup("/home"); if (h) { cwd_ino = h; scpy(cwd_path, "/home", 256); } }
 
 /* ---------------------------------------------------------------- keep the apps' simple file table in step with /home */
@@ -307,10 +335,13 @@ static void stor_init(void) {
     stor_ok = ata_identify();
     if (!stor_ok) { scpy(stor_status, "no disk - files stay in memory", 64); dbg("disk: none\n"); return; }
     char b[16]; num_str(stor_sectors / 2048, b);
-    if (vfs_mount()) {
+    if (!vfs_mount()) vfs_mount_gpt();            /* whole-disk TKFS2, or the data partition on an installed disk */
+    if (vfs_ok) {
+        int part = vfs_lba != 0;
         vfs_sync_to_table(); vfs_home();
-        scpy(stor_status, "TKFS2 on disk (", 64); scat(stor_status, b); scat(stor_status, " MB)");
+        scpy(stor_status, part ? "TKFS2 partition (" : "TKFS2 on disk (", 64); scat(stor_status, b); scat(stor_status, " MB)");
         dbg("disk: loaded files\n");
+        if (part) dbg("disk: TKFS2 partition\n");
     } else {
         int old = tkfs1_load();                       /* an older Tenketsu disk: keep its files */
         if (!old && !disk_blank()) {                  /* SAFETY: never format a disk that holds anything else */
