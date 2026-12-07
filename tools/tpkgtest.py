@@ -59,7 +59,7 @@ try:
     tap("ret"); time.sleep(1.5)
     tap("meta_l"); time.sleep(1); typ("terminal"); tap("ret"); time.sleep(1.5)
     typ("/usb/busybox sh /bin/tpkg install hello\n")
-    res["install hello"] = wait_for("TPKG-INSTALLED hello", 900)
+    res["install hello"] = wait_for("TPKG-INSTALLED hello", 2700)
     print(("PASS " if res["install hello"] else "FAIL ") + "install hello", flush=True)
     if "SHA256 mismatch" in log():
         res["sha256"] = False

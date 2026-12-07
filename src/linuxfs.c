@@ -750,6 +750,9 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
         { int pe = parent_may_write(p); if (pe) { R = pe; break; } }
         R = vfs_symlink(p, tgt) ? 0 : -28;
         break; }
+    case 16: case 182: case 198: case 207: case 212: R = 0; break;      /* lchown, chown, lchown32, fchown32, chown32. tar does not check the result */
+    case 271: case 320: R = 0; break;                                  /* utimes, utimensat: the file time is not kept */
+    case 194: R = 0; break;                                            /* ftruncate64: the write already set the length */
     case 15: {                                                          /* chmod(path, mode). tar ignores a failure, but a stored mode lets exec see +x */
         char p[256];
         if (!lpath(a, p)) { R = -14; break; }
