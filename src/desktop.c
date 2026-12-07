@@ -249,7 +249,7 @@ static AppInfo AI[NMAX] = {
     { "Clock", "clock", "Clock and stopwatch", 380, 390, 0 },
     { "Calendar", "calendar", "Month view of your calendar", 420, 360, 0 },
     { "Task Manager", "tasks", "Running apps and performance", 480, 400, 0 },
-    { "Settings", "settings", "Accent colour, wallpaper, dock", 540, 530, 0 },
+    { "Settings", "settings", "Accent, wallpaper and user accounts", 540, 530, 0 },
     { "App Store", "store", "Get more apps for Tenketsu OS", 660, 560, 0 },
     { "About", "about", "About Tenketsu OS", 440, 400, 0 },
     { "Snake", "snake", "Classic Snake - with an AI autopilot", 456, 344, 1 },
@@ -785,7 +785,12 @@ static void task_mouse(int lx, int ly, int kind, int w) {
 
 /* ---------------------------------------------------------------- Settings */
 static int dock_mag = 1;
+static int set_page;                                         /* 0 = look and feel, 1 = user accounts */
+static void set_users_draw(int x, int y, int w, int h);
+static void set_users_mouse(int lx, int ly, int kind, int w);
+static void set_users_key(char c);
 static void set_draw(int x, int y, int w, int h) {
+    if (set_page) { set_users_draw(x, y, w, h); return; }
     (void)h;
     ftext(x + 18, y + 10, "Accent colour", C_TXT, &F_UIB);
     for (int i = 0; i < 6; i++) { int cx = x + 34 + i * 46, cy = y + 52; aadisc(cx, cy, 15, ACCENTS[i], 255); if (ACC == ACCENTS[i]) { rstroke(cx - 20, cy - 20, 40, 40, 20, 0xFFFFFF, 220); } }
@@ -802,8 +807,9 @@ static void set_draw(int x, int y, int w, int h) {
     static const char *const RL[3] = { "Night light (auto 7 pm - 6 am)", "Do not disturb", "Large mouse pointer" };
     int *RV[3] = { &night_light, &dnd, &cursor_big };
     for (int i = 0; i < 3; i++) { int ry = y + 326 + i * 36; ftext(x + 18, ry + 2, RL[i], C_TXT, &F_UI); rrect(sx0, ry, 50, 26, 13, *RV[i] ? ACC : 0x475569, 255); aadisc(*RV[i] ? sx0 + 37 : sx0 + 13, ry + 13, 10, 0xFFFFFF, 255); }
-    button(x + 18, y + 436, 220, 28, "Match accent to wallpaper", 0);
-    button(x + 248, y + 436, 140, 28, "Startup apps", 0);
+    button(x + 18, y + 436, 200, 28, "Match accent to wallpaper", 0);
+    button(x + 228, y + 436, 130, 28, "Startup apps", 0);
+    button(x + 368, y + 436, 150, 28, "Users", 1);
     y += 120;
     rrect(x + 12, y + 330, w - 24, 52, 12, C_PANEL, 220);
     blit(&IMG_LOGO40, x + 22, y + 334, 255);
@@ -813,14 +819,16 @@ static void set_draw(int x, int y, int w, int h) {
 }
 static void set_mouse(int lx, int ly, int kind, int w) {
     if (kind != 1) return;
+    if (set_page) { set_users_mouse(lx, ly, kind, w); return; }
     for (int i = 0; i < 6; i++) if (inr(lx, ly, 34 + i * 46 - 18, 52 - 18, 36, 36)) ACC = ACCENTS[i];
     for (int i = 0; i < NWALL; i++) if (inr(lx, ly, 18 + i * 128, 112, 120, 112)) set_wallpaper(i);
     if (inr(lx, ly, w - 76, 288, 50, 26)) dock_mag = !dock_mag;
     if (inr(lx, ly, w - 76, 326, 50, 26)) { night_light = !night_light; night_auto = 0; }
     if (inr(lx, ly, w - 76, 362, 50, 26)) dnd = !dnd;
     if (inr(lx, ly, w - 76, 398, 50, 26)) cursor_big = !cursor_big;
-    if (inr(lx, ly, 18, 436, 220, 28)) accent_from_wallpaper();
-    if (inr(lx, ly, 248, 436, 140, 28)) { for (int a = NCORE; a < NAPP; a++) if (kstreq(AI[a].cmd, "startup")) want_open = a; }
+    if (inr(lx, ly, 18, 436, 200, 28)) accent_from_wallpaper();
+    if (inr(lx, ly, 228, 436, 130, 28)) { for (int a = NCORE; a < NAPP; a++) if (kstreq(AI[a].cmd, "startup")) want_open = a; }
+    if (inr(lx, ly, 368, 436, 150, 28)) set_page = 1;
 }
 
 /* ---------------------------------------------------------------- App Store */
@@ -879,6 +887,7 @@ static void app_open_cb(int a) {
 
     switch (a) {
     case A_TERM: term_open(); break; case A_EDIT: edit_open(); break; case A_FILES: files_open(); break;
+    case A_SET: set_page = 0; break;
     case A_CALC: calc_open(); break; case A_PAINT: paint_open(); break; case A_SNAKE: snake_open(); break;
     case A_CLOCK: clock_open(); break; case A_CAL: cal_open(); break; case A_MINES: mines_open(); break;
     case A_PIANO: piano_open(); break; case A_PHOTOS: photos_open(); break;
@@ -914,7 +923,7 @@ static void app_key(int a, char c) {
     if (a >= NCORE) { if (EXT[a] && EXT[a]->key) EXT[a]->key(c); return; }
 
     switch (a) {
-    case A_TERM: term_key(c); break; case A_FILES: files_key(c); break; case A_EDIT: edit_key(c); break; case A_CALC: calc_key(c); break; case A_SNAKE: snake_key(c); break;
+    case A_TERM: term_key(c); break; case A_SET: set_users_key(c); break; case A_FILES: files_key(c); break; case A_EDIT: edit_key(c); break; case A_CALC: calc_key(c); break; case A_SNAKE: snake_key(c); break;
     case A_CLOCK: clock_key(c); break; case A_CAL: cal_key(c); break; case A_MINES: mines_key(c); break;
     case A_PIANO: piano_key(c); break; case A_PHOTOS: photos_key(c); break;
     case A_2048: g2048_key(c); break; case A_TTT: ttt_key(c); break; case A_MUSIC: music_key(c); break; case A_NOTES: notes_key(c); break; case A_PRIV: privacy_key(c); break; case A_BROWSER: browser_key(c); break; case A_TODO: todo_key(c); break; case A_SHEETS: sheets_key(c); break; case A_ASSIST: assist_key(c); break; case A_TIPS: tips_key(c); break; case A_SOL: sol_key(c); break; case A_CHESS: chess_key(c); break; case A_SUDOKU: sudoku_key(c); break; case A_DOCS: docs_key(c); break; case A_SLIDES: slides_key(c); break; case A_WEATHER: weather_key(c); break; case A_DISK: disk_key(c); break; case A_BACKUP: backup_key(c); break; case A_TIMER: timer_key(c); break; default: break;
@@ -1185,48 +1194,323 @@ static void launcher_click(int x, int y) {
     if (!inr(x, y, (FW - 520) / 2, 110, 520, 50)) launcher = 0;
 }
 
-/* ================================================================== user account + password (salted, iterated SHA-256) */
+/* ================================================================== user accounts
+ * Several people can sign in. Each one has a name, a numeric id (the first admin is 1000, so older
+ * programs that expect that id keep working), an admin flag, and a home folder /home/<name>.
+ * A password is never stored as text: only a random salt and a SHA-256 hash of (salt + password),
+ * stirred 2000 more times. The file .users holds that record. Old disks with a single .account
+ * line are read once and turned into the first admin.
+ * login_uid / login_admin are what getuid and the file checks look at. */
+#define NUSER 16
+typedef struct { char name[32]; uint32_t uid; uint8_t admin, has_pw, used; uint8_t salt[16], hash[32]; } User;
+static User users[NUSER]; static int cur_user;
 static char acct_name[32] = "Tenketsu"; static uint8_t acct_salt[16], acct_hash[32]; static int acct_has_pw;
+static uint32_t login_uid = 1000; static int login_admin = 1;
 static char pw_buf[64]; static int pw_n; static uint32_t pw_err_t;
+static char set_nm[32], set_pw[48]; static int set_nn, set_pn, set_focus, set_adm, set_from, set_bad;
+static char set_msg[80];
+static void user_make_home(const char *name);
+static void user_seal_disk(void);
 static void pw_derive(const char *pw, const uint8_t salt[16], uint8_t out[32]) {
     uint8_t b[80]; int L = (int)kstrlen(pw); if (L > 48) L = 48;
     kmemcpy(b, salt, 16); kmemcpy(b + 16, pw, (uint32_t)L); sha256(b, (uint32_t)(16 + L), out);
     for (int i = 0; i < 2000; i++) { kmemcpy(b, out, 32); kmemcpy(b + 32, salt, 16); sha256(b, 48, out); }
 }
 static void hexs(const uint8_t *p, int n, char *o) { const char *h = "0123456789abcdef"; for (int i = 0; i < n; i++) { o[i * 2] = h[p[i] >> 4]; o[i * 2 + 1] = h[p[i] & 15]; } o[n * 2] = 0; }
-static void acct_save(void) {
-    char t[200]; scpy(t, acct_name, 200); scat(t, "|");
-    if (acct_has_pw) { char h[80]; hexs(acct_salt, 16, h); scat(t, h); scat(t, "|"); hexs(acct_hash, 32, h); scat(t, h); }
-    fs_put(".account", t);
+static void pw_wipe(char *s, int n) { for (int i = 0; i < n; i++) s[i] = 0; }
+static int user_name_ok(const char *n) {
+    int L = (int)kstrlen(n); if (L < 1 || L > 31) return 0;
+    if (!((n[0] >= 'A' && n[0] <= 'Z') || (n[0] >= 'a' && n[0] <= 'z'))) return 0;
+    for (int i = 0; i < L; i++) { char c = n[i]; if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') continue; return 0; }
+    return 1;
+}
+static int user_find(const char *n) { for (int i = 0; i < NUSER; i++) if (users[i].used && kstreq(users[i].name, n)) return i; return -1; }
+static int user_count(void) { int c = 0; for (int i = 0; i < NUSER; i++) c += users[i].used; return c; }
+static int user_admins(void) { int c = 0; for (int i = 0; i < NUSER; i++) c += users[i].used && users[i].admin; return c; }
+static uint32_t users_admin_uid(void) { for (int i = 0; i < NUSER; i++) if (users[i].used && users[i].admin) return users[i].uid ? users[i].uid : 1000; return 1000; }
+static int user_nth(int n) { for (int i = 0; i < NUSER; i++) if (users[i].used) { if (!n) return i; n--; } return -1; }
+/* need is a mask: 4 read, 2 write, 1 search. A stored mode has bit 15 set; a zero mode is an old disk. */
+static int cred_may(uint32_t uid, uint32_t mode, int isdir, int need) {
+    if (login_admin || !need) return 1;
+    uint32_t perm = (mode & 0x8000u) ? (mode & 07777u) : (isdir ? 0755u : 0644u);
+    uint32_t own = uid ? uid : users_admin_uid();
+    int sh = (login_uid == own) ? 6 : 0;
+    return ((int)(perm >> sh) & need) == need;
+}
+static void user_apply(int i) {
+    if (i < 0 || i >= NUSER || !users[i].used) return;
+    cur_user = i; scpy(acct_name, users[i].name, 32);
+    login_uid = users[i].uid ? users[i].uid : 1000; login_admin = users[i].admin ? 1 : 0;
+    acct_has_pw = users[i].has_pw ? 1 : 0;
+    kmemcpy(acct_salt, users[i].salt, 16); kmemcpy(acct_hash, users[i].hash, 32);
+}
+static int user_pw_ok(int i, const char *pw) {
+    if (i < 0 || !users[i].used) return 0;
+    if (!users[i].has_pw) return 1;
+    uint8_t h[32]; pw_derive(pw ? pw : "", users[i].salt, h); return memeq(h, users[i].hash, 32);
+}
+static int acct_check(const char *pw) { return user_pw_ok(cur_user, pw); }
+static char users_blob[FMAX];
+static void users_save(void) {
+    int n = 0; users_blob[0] = 0;
+    for (int i = 0; i < NUSER; i++) if (users[i].used) {
+        char line[180]; line[0] = 0; scpy(line, users[i].name, 40); scat(line, "|");
+        char num[16]; num_str(users[i].uid, num); scat(line, num); scat(line, users[i].admin ? "|A|" : "|U|");
+        if (users[i].has_pw) { char h[80]; hexs(users[i].salt, 16, h); scat(line, h); scat(line, "|"); hexs(users[i].hash, 32, h); scat(line, h); }
+        scat(line, "\n");
+        int ll = (int)kstrlen(line); if (n + ll >= FMAX - 1) break;
+        for (int k = 0; k <= ll; k++) users_blob[n++] = line[k];
+        n--;
+    }
+    fs_put(".users", users_blob);
+    char leg[200]; leg[0] = 0; scpy(leg, acct_name, 40); scat(leg, "|");
+    if (acct_has_pw) { char h[80]; hexs(acct_salt, 16, h); scat(leg, h); scat(leg, "|"); hexs(acct_hash, 32, h); scat(leg, h); }
+    fs_put(".account", leg);
+    user_seal_disk();
+}
+static void user_clear(User *u) { for (uint32_t i = 0; i < sizeof(User); i++) ((uint8_t *)u)[i] = 0; }
+static int users_parse(const char *d) {
+    int n = 0;
+    while (*d && n < NUSER) {
+        while (*d == '\n' || *d == '\r') d++;
+        if (!*d) break;
+        char name[32]; int k = 0;
+        while (*d && *d != '|' && *d != '\n' && k < 31) name[k++] = *d++;
+        name[k] = 0;
+        if (*d != '|') { while (*d && *d != '\n') d++; continue; }
+        d++; uint32_t uid = 0; while (*d >= '0' && *d <= '9') uid = uid * 10u + (uint32_t)(*d++ - '0');
+        if (*d != '|') { while (*d && *d != '\n') d++; continue; }
+        d++; int admin = (*d == 'A'); if (*d && *d != '\n') d++; if (*d == '|') d++;
+        int has = 0; uint8_t salt[16], hash[32];
+        if (*d && *d != '\n') {
+            char hx[80], hh[80]; int hs = 0, ht = 0;
+            while (*d && *d != '|' && *d != '\n' && hs < 79) hx[hs++] = *d++;
+            hx[hs] = 0; if (*d == '|') d++;
+            while (*d && *d != '|' && *d != '\n' && ht < 79) hh[ht++] = *d++;
+            hh[ht] = 0;
+            if (hs == 32 && ht == 64) { unhex(hx, salt); unhex(hh, hash); has = 1; }
+        }
+        while (*d && *d != '\n') d++; if (*d == '\n') d++;
+        if (!name[0] || !uid) continue;
+        User *u = &users[n++]; user_clear(u);
+        u->used = 1; scpy(u->name, name, 32); u->uid = uid; u->admin = (uint8_t)(admin ? 1 : 0); u->has_pw = (uint8_t)(has ? 1 : 0);
+        if (has) { kmemcpy(u->salt, salt, 16); kmemcpy(u->hash, hash, 32); }
+    }
+    return n;
+}
+static void users_from_account(void) {
+    user_clear(&users[0]); users[0].used = 1; users[0].uid = 1000; users[0].admin = 1; scpy(users[0].name, "Tenketsu", 32);
+    int f = fs_find(".account"); if (f < 0) return;
+    const char *d = FS[f].data; char name[32]; int k = 0;
+    while (*d && *d != '|' && k < 31) name[k++] = *d++;
+    name[k] = 0; if (user_name_ok(name)) scpy(users[0].name, name, 32);
+    if (*d == '|' && kstrlen(d) >= 1 + 32 + 1 + 64) {
+        char hx[80]; for (int i = 0; i < 32; i++) hx[i] = d[1 + i]; hx[32] = 0; unhex(hx, users[0].salt);
+        for (int i = 0; i < 64; i++) hx[i] = d[34 + i]; hx[64] = 0; unhex(hx, users[0].hash);
+        users[0].has_pw = 1;
+    }
 }
 static void acct_load(void) {
-    int f = fs_find(".account"); if (f < 0) return;
-    const char *d = FS[f].data; int k = 0;
-    while (*d && *d != '|' && k < 31) acct_name[k++] = *d++; acct_name[k] = 0;
-    if (*d == '|' && kstrlen(d) >= 1 + 32 + 1 + 64) { unhex(d + 1, acct_salt); unhex(d + 34, acct_hash); acct_has_pw = 1; }
+    for (int i = 0; i < NUSER; i++) users[i].used = 0;
+    int f = fs_find(".users"); int n = (f >= 0 && FS[f].data[0]) ? users_parse(FS[f].data) : 0;
+    if (!n) users_from_account();
+    int pick = -1, af = fs_find(".account");
+    if (af >= 0) {
+        char nm[32]; int k = 0; const char *d = FS[af].data;
+        while (*d && *d != '|' && k < 31) nm[k++] = *d++;
+        nm[k] = 0; pick = user_find(nm);
+    }
+    if (pick < 0) for (int i = 0; i < NUSER; i++) if (users[i].used && users[i].admin) { pick = i; break; }
+    if (pick < 0) for (int i = 0; i < NUSER; i++) if (users[i].used) { pick = i; break; }
+    if (pick >= 0 && !user_admins()) users[pick].admin = 1;
+    user_apply(pick);
+    for (int i = 0; i < NUSER; i++) if (users[i].used) user_make_home(users[i].name);
+    users_save();
+    dbg("users: signed in as "); dbg(acct_name); dbg(login_admin ? " (admin)\n" : "\n");
+    dbgn("users: id ", login_uid); dbgn("users: accounts ", (uint32_t)user_count());
 }
-static int acct_check(const char *pw) { uint8_t h[32]; pw_derive(pw, acct_salt, h); return memeq(h, acct_hash, 32); }
-static void acct_set_pw(const char *pw) {
-    if (!pw[0]) { acct_has_pw = 0; acct_save(); return; }
-    rnd_bytes(acct_salt, 16); pw_derive(pw, acct_salt, acct_hash); acct_has_pw = 1; acct_save();
+static void user_set_pw(int i, const char *pw) {
+    if (i < 0 || !users[i].used) return;
+    if (!pw || !pw[0]) { users[i].has_pw = 0; pw_wipe((char *)users[i].salt, 16); pw_wipe((char *)users[i].hash, 32); }
+    else { rnd_bytes(users[i].salt, 16); pw_derive(pw, users[i].salt, users[i].hash); users[i].has_pw = 1; }
+    if (i == cur_user) user_apply(i);
+    users_save();
+}
+static int user_slot(void) { for (int i = 0; i < NUSER; i++) if (!users[i].used) return i; return -1; }
+static uint32_t user_next_uid(void) { uint32_t u = 1000; for (int i = 0; i < NUSER; i++) if (users[i].used && users[i].uid >= u) u = users[i].uid + 1; return u < 1000 ? 1000 : u; }
+static int user_add(const char *name, const char *pw, int admin, char *err, int el) {
+    if (!login_admin) { scpy(err, "only an admin can add users", el); return 0; }
+    if (!user_name_ok(name)) { scpy(err, "use a name of letters, digits, _ or -", el); return 0; }
+    if (user_find(name) >= 0) { scpy(err, "that name is already used", el); return 0; }
+    int s = user_slot(); if (s < 0) { scpy(err, "the user list is full (16)", el); return 0; }
+    User *u = &users[s]; user_clear(u);
+    u->used = 1; scpy(u->name, name, 32); u->uid = user_next_uid(); u->admin = (uint8_t)(admin ? 1 : 0);
+    if (pw && pw[0]) { rnd_bytes(u->salt, 16); pw_derive(pw, u->salt, u->hash); u->has_pw = 1; }
+    users_save(); user_make_home(name);
+    scpy(err, "added", el); return 1;
+}
+static int user_remove(int i, char *err, int el) {
+    if (!login_admin) { scpy(err, "only an admin can remove users", el); return 0; }
+    if (i < 0 || i >= NUSER || !users[i].used) { scpy(err, "no such user", el); return 0; }
+    if (i == cur_user) { scpy(err, "that is you - switch with su first", el); return 0; }
+    if (users[i].admin && user_admins() <= 1) { scpy(err, "the last admin has to stay", el); return 0; }
+    pw_wipe((char *)users[i].hash, 32); pw_wipe((char *)users[i].salt, 16); users[i].used = 0;
+    users_save(); scpy(err, "removed", el); return 1;
+}
+static int user_role(int i, int on, char *err, int el) {
+    if (!login_admin) { scpy(err, "only an admin can change roles", el); return 0; }
+    if (i < 0 || !users[i].used) { scpy(err, "no such user", el); return 0; }
+    if (!on && users[i].admin && user_admins() <= 1) { scpy(err, "the last admin has to stay", el); return 0; }
+    users[i].admin = (uint8_t)(on ? 1 : 0);
+    if (i == cur_user) user_apply(i);
+    users_save(); scpy(err, on ? "is now an admin" : "is now a normal user", el); return 1;
+}
+static void take2(const char *a, char *p1, int n1, char *p2, int n2) {
+    while (*a == ' ') a++; int k = 0; while (*a && *a != ' ' && k < n1 - 1) p1[k++] = *a++; p1[k] = 0;
+    while (*a == ' ') a++; k = 0; while (*a && k < n2 - 1) p2[k++] = *a++; p2[k] = 0;
+    while (k && p2[k - 1] == ' ') p2[--k] = 0;
 }
 static int acct_cmd(char *line) {
-    if (kstarts(line, "passwd")) {
-        const char *a = line + 6; while (*a == ' ') a++;
-        char p1[48], p2[48]; int k = 0; while (*a && *a != ' ' && k < 47) p1[k++] = *a++; p1[k] = 0; while (*a == ' ') a++; scpy(p2, a, 48);
-        if (acct_has_pw) {
-            if (!p1[0]) { puts("  usage: passwd OLD NEW   (or passwd OLD -  to remove the password)\n"); return 1; }
-            if (!acct_check(p1)) { puts("  wrong current password\n"); return 1; }
-            if (p2[0] == '-' && !p2[1]) { acct_set_pw(""); puts("  password removed\n"); return 1; }
-            if (!p2[0]) { puts("  usage: passwd OLD NEW\n"); return 1; }
-            acct_set_pw(p2); puts("  password changed (stored as a salted SHA-256 hash, never as text)\n"); return 1;
+    if (kstarts(line, "users") && (line[5] == 0 || line[5] == ' ')) {
+        puts("  name             id    role     home\n");
+        for (int i = 0; i < NUSER; i++) if (users[i].used) {
+            puts("  "); puts(users[i].name);
+            int pad = 16 - (int)kstrlen(users[i].name); if (pad < 1) pad = 1; for (int k = 0; k < pad; k++) putc(' ');
+            putu(users[i].uid); puts(users[i].admin ? "  admin    /home/" : "  user     /home/"); puts(users[i].name);
+            if (i == cur_user) puts("    (signed in)");
+            putc(10);
         }
-        if (!p1[0]) { puts("  usage: passwd NEW\n"); return 1; }
-        acct_set_pw(p1); puts("  password set - the lock screen will ask for it (Win+L to try)\n"); return 1;
+        return 1;
     }
-    if (kstarts(line, "setname ")) { scpy(acct_name, line + 8, 32); acct_save(); puts("  hello, "); puts(acct_name); putc(10); return 1; }
+    if (kstarts(line, "adduser") && (line[7] == 0 || line[7] == ' ')) {
+        const char *a = line + 7; while (*a == ' ') a++;
+        if (!*a) { puts("  usage: adduser [-a] NAME [PASSWORD]\n  -a makes an admin. The password is stored as a salted SHA-256 hash, never as text.\n"); return 1; }
+        int admin = 0;
+        if (a[0] == '-' && a[1] == 'a' && (a[2] == ' ' || !a[2])) { admin = 1; a += 2; while (*a == ' ') a++; }
+        char name[32], pw[48]; take2(a, name, 32, pw, 48);
+        char err[80]; int ok = user_add(name, pw, admin, err, 80);
+        puts("  "); puts(err); if (ok) { puts(" "); puts(name); puts(admin ? " (admin)  home /home/" : "  home /home/"); puts(name); }
+        putc(10); pw_wipe(pw, 48); return 1;
+    }
+    if (kstarts(line, "passwd") && (line[6] == 0 || line[6] == ' ')) {
+        const char *a = line + 6; while (*a == ' ') a++;
+        char p1[48], p2[48]; take2(a, p1, 48, p2, 48);
+        int other = p1[0] ? user_find(p1) : -1;
+        if (login_admin && other >= 0 && other != cur_user && p2[0] && !(acct_has_pw && acct_check(p1))) {
+            if (p2[0] == '-' && !p2[1]) { user_set_pw(other, ""); puts("  password removed for "); puts(users[other].name); putc(10); }
+            else { user_set_pw(other, p2); puts("  password set for "); puts(users[other].name); puts(" (salted SHA-256 hash, never the text)\n"); }
+            pw_wipe(p1, 48); pw_wipe(p2, 48); return 1;
+        }
+        if (acct_has_pw) {
+            if (!p1[0]) { puts("  usage: passwd OLD NEW   (or passwd OLD -  to remove it)\n  an admin can also: passwd USER NEW\n"); pw_wipe(p1, 48); pw_wipe(p2, 48); return 1; }
+            if (!acct_check(p1)) { puts("  wrong current password\n"); pw_wipe(p1, 48); pw_wipe(p2, 48); return 1; }
+            if (p2[0] == '-' && !p2[1]) { user_set_pw(cur_user, ""); puts("  password removed\n"); pw_wipe(p1, 48); pw_wipe(p2, 48); return 1; }
+            if (!p2[0]) { puts("  usage: passwd OLD NEW\n"); pw_wipe(p1, 48); pw_wipe(p2, 48); return 1; }
+            user_set_pw(cur_user, p2); puts("  password changed (stored as a salted SHA-256 hash, never as text)\n");
+        } else {
+            if (!p1[0]) { puts("  usage: passwd NEW\n"); pw_wipe(p1, 48); pw_wipe(p2, 48); return 1; }
+            user_set_pw(cur_user, p1); puts("  password set - the lock screen will ask for it (Win+L to try)\n");
+        }
+        pw_wipe(p1, 48); pw_wipe(p2, 48); return 1;
+    }
+    if (kstarts(line, "su") && (line[2] == 0 || line[2] == ' ')) {
+        const char *a = line + 2; while (*a == ' ') a++;
+        if (!*a) { puts("  usage: su NAME [PASSWORD]\n  an admin can switch without the other person's password\n"); return 1; }
+        char name[32], pw[48]; take2(a, name, 32, pw, 48);
+        int j = user_find(name);
+        if (j < 0) { puts("  no such user\n"); pw_wipe(pw, 48); return 1; }
+        if (j == cur_user) { puts("  already signed in as "); puts(acct_name); putc(10); pw_wipe(pw, 48); return 1; }
+        int ok = pw[0] ? user_pw_ok(j, pw) : (login_admin || !users[j].has_pw);
+        if (!ok) { puts(pw[0] ? "  wrong password\n" : "  usage: su NAME PASSWORD\n"); pw_wipe(pw, 48); return 1; }
+        user_apply(j); users_save();
+        puts("  signed in as "); puts(acct_name); puts("  (id "); putu(login_uid); puts(login_admin ? ", admin)\n" : ")\n");
+        pw_wipe(pw, 48); return 1;
+    }
+    if (kstarts(line, "setname ")) {
+        char nm[32]; scpy(nm, line + 8, 32); int L = (int)kstrlen(nm); while (L && nm[L - 1] == ' ') nm[--L] = 0;
+        if (!user_name_ok(nm)) { puts("  use a name of letters, digits, _ or -\n"); return 1; }
+        int o = user_find(nm); if (o >= 0 && o != cur_user) { puts("  that name is already used\n"); return 1; }
+        scpy(users[cur_user].name, nm, 32); user_apply(cur_user); users_save(); user_make_home(nm);
+        puts("  hello, "); puts(acct_name); putc(10); return 1;
+    }
     if (kstreq(line, "whoami")) { puts("  "); puts(acct_name); putc(10); return 1; }
     return 0;
+}
+/* the Users page inside Settings: add and remove people. Passwords leave the box as soon as they are hashed. */
+static void set_note(const char *s, int bad) { scpy(set_msg, s, 80); set_bad = bad; }
+static void set_field(int x, int y, int w, int h, const char *text, const char *hint, int on) {
+    rrect(x, y, w, h, 8, C_PANEL, 235); rstroke(x, y, w, h, 8, on ? ACC : 0xFFFFFF, on ? 220 : 45);
+    int ty = y + (h - F_UI.h) / 2;
+    if (text && text[0]) ftext(x + 10, ty, text, C_TXT, &F_UI); else ftext(x + 10, ty, hint, C_DIM, &F_UI);
+    if (on && text && (ticks / 40) % 2 == 0) fill(x + 12 + ftw(text, &F_UI), ty, 2, F_UI.h, ACC);
+}
+static void set_users_draw(int x, int y, int w, int h) {
+    (void)h;
+    if (set_from && user_nth(set_from) < 0) set_from = 0;
+    ftext(x + 18, y + 12, "Users", C_TXT, &F_TITLE);
+    button(x + w - 110, y + 12, 92, 28, "Back", 0);
+    ftext(x + 18, y + 48, "Signed in as", C_DIM, &F_SM);
+    ftext(x + 110, y + 46, acct_name, C_TXT, &F_UIB);
+    ftext(x + 110 + ftw(acct_name, &F_UIB) + 8, y + 48, login_admin ? "admin" : "user", ACC, &F_SM);
+    ftext(x + 18, y + 72, "Passwords are stored as a salted SHA-256 hash, never as text.", C_DIM, &F_SM);
+    int shown = 0, total = user_count();
+    for (int row = 0; row < 6; row++) {
+        int i = user_nth(set_from + row); int ry = y + 104 + row * 32;
+        if (i < 0) break;
+        shown++;
+        rrect(x + 12, ry, w - 24, 28, 8, 0xFFFFFF, i == cur_user ? 28 : 12);
+        ftext(x + 22, ry + 5, users[i].name, C_TXT, &F_UI);
+        char id[16]; num_str(users[i].uid, id); ftext(x + 200, ry + 5, id, C_DIM, &F_SM);
+        ftext(x + 260, ry + 5, users[i].admin ? "Admin" : "User", users[i].admin ? ACC : C_DIM, &F_UI);
+        if (i != cur_user) button(x + w - 100, ry + 1, 76, 26, "Remove", 2);
+    }
+    if (!shown) ftext(x + 22, y + 112, "No users yet", C_DIM, &F_UI);
+    if (total > 6) { button(x + 18, y + 300, 80, 26, "Earlier", 0); button(x + 108, y + 300, 80, 26, "Later", 0); }
+    if (!login_admin) { ftext(x + 18, y + 348, "Only an admin can add or remove users.", C_DIM, &F_UI); }
+    else {
+        ftext(x + 18, y + 336, "New user", C_TXT, &F_UIB);
+        char dots[24]; int dn = set_pn > 20 ? 20 : set_pn; for (int i = 0; i < dn; i++) dots[i] = '*'; dots[dn] = 0;
+        set_field(x + 18, y + 364, 246, 34, set_nm, "Name", set_focus == 1);
+        set_field(x + 276, y + 364, 246, 34, dots, "Password (optional)", set_focus == 2);
+        rrect(x + 18, y + 412, 18, 18, 4, set_adm ? ACC : 0x1E293B, 255); rstroke(x + 18, y + 412, 18, 18, 4, 0xFFFFFF, 50);
+        if (set_adm) ftext(x + 22, y + 413, "x", 0x06121A, &F_SM);
+        ftext(x + 44, y + 413, "Admin", C_TXT, &F_UI);
+        button(x + 160, y + 406, 120, 28, "Add user", 1);
+    }
+    if (set_msg[0]) ftext(x + 18, y + 456, set_msg, set_bad ? 0xFCA5A5 : 0x86EFAC, &F_SM);
+}
+static void set_users_go(void) {
+    char err[80]; set_nm[set_nn] = 0; set_pw[set_pn] = 0;
+    int ok = user_add(set_nm, set_pw, set_adm, err, 80);
+    set_note(ok ? "User added. The password was hashed and is not kept." : err, !ok);
+    if (ok) { pw_wipe(set_nm, 32); pw_wipe(set_pw, 48); set_nn = set_pn = set_adm = 0; }
+    else { pw_wipe(set_pw, 48); set_pn = 0; }
+}
+static void set_users_mouse(int lx, int ly, int kind, int w) {
+    if (kind != 1) return;
+    if (inr(lx, ly, w - 110, 12, 92, 28)) { set_page = 0; pw_wipe(set_pw, 48); set_pn = 0; set_focus = 0; return; }
+    for (int row = 0; row < 6; row++) {
+        int i = user_nth(set_from + row); int ry = 104 + row * 32; if (i < 0) break;
+        if (i != cur_user && inr(lx, ly, w - 100, ry + 1, 76, 26)) { char err[80]; int ok = user_remove(i, err, 80); set_note(ok ? "User removed. Their home folder was kept." : err, !ok); return; }
+        if (login_admin && inr(lx, ly, 250, ry, 80, 28)) { char err[80]; int ok = user_role(i, !users[i].admin, err, 80); set_note(err, !ok); return; }
+    }
+    if (user_count() > 6 && inr(lx, ly, 18, 300, 80, 26) && set_from >= 6) set_from -= 6;
+    if (user_count() > 6 && inr(lx, ly, 108, 300, 80, 26) && user_nth(set_from + 6) >= 0) set_from += 6;
+    if (!login_admin) return;
+    if (inr(lx, ly, 18, 364, 246, 34)) { set_focus = 1; return; }
+    if (inr(lx, ly, 276, 364, 246, 34)) { set_focus = 2; return; }
+    if (inr(lx, ly, 18, 408, 130, 26)) { set_adm = !set_adm; return; }
+    if (inr(lx, ly, 160, 406, 120, 28)) set_users_go();
+}
+static void set_users_key(char c) {
+    if (!set_page || !login_admin) { if (c == 27) set_page = 0; return; }
+    if (c == 27) { set_page = 0; pw_wipe(set_pw, 48); set_pn = 0; set_focus = 0; return; }
+    if (c == '\t') { set_focus = set_focus == 1 ? 2 : 1; return; }
+    if (c == '\n') { set_users_go(); return; }
+    if (!set_focus) set_focus = 1;
+    char *buf = set_focus == 2 ? set_pw : set_nm; int *n = set_focus == 2 ? &set_pn : &set_nn; int max = set_focus == 2 ? 47 : 31;
+    if (c == 8 || c == 127) { if (*n) buf[--*n] = 0; return; }
+    if (c >= 32 && c < 127 && *n < max) buf[(*n)++] = c;
 }
 static void lock_key(char c) {                       /* typing on the lock screen */
     if (!acct_has_pw) { unlock(); return; }
@@ -1416,6 +1700,31 @@ static void on_release(int x, int y) {
 #include "runfile.c"
 #include "process.c"
 #include "gfx.c"
+/* a person's home folder on disk, owned by them. An old disk with no owner field is left as it is. */
+static void user_make_home(const char *name) {
+    if (!vfs_ok || !name || !name[0] || kstrlen(name) > 31) return;
+    char p[48]; scpy(p, "/home/", 48); scat(p, name);
+    uint32_t ino = vfs_lookup(p);
+    if (ino) { Inode n; iget(ino, &n); if (n.type != IT_DIR) return; }
+    else { ino = vfs_create(p, IT_DIR); if (!ino) return; }
+    int u = user_find(name); Inode n; iget(ino, &n);
+    n.uid = u >= 0 && users[u].uid ? users[u].uid : (login_uid ? login_uid : 1000);
+    n.mode = (uint16_t)(0x8000u | 0755u);
+    iput(ino, &n); sb_save();
+}
+static void user_seal_disk(void) { if (!vfs_ok) return; vfs_seal("/home/.users"); vfs_seal("/home/.account"); }
+/* the flat file list is /home. A person who is not an admin may read world-readable files, not the password store. */
+static int shell_home_ok(const char *name, int need) {
+    if (login_admin) return 1;
+    if (!name || !name[0] || name[0] == '.' || kstrlen(name) > 40) return 0;
+    for (const char *s = name; *s; s++) if (*s == '/' || *s == '\\') return 0;
+    if (!vfs_ok) return need == 4;
+    char p[64]; scpy(p, "/home/", 64); scat(p, name);
+    uint32_t home = vfs_lookup("/home"), ino = vfs_lookup(p);
+    if (need & 2) { if (!vfs_may(home, 3)) return 0; if (ino && !vfs_may(ino, 2)) return 0; return 1; }
+    if (!ino) return 1;
+    return vfs_may(ino, 4);
+}
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
     if (acct_cmd(line)) return 1;
@@ -1438,11 +1747,12 @@ static int term_extra(char *line) {
     if (kstreq(line, "disk")) { puts("  "); puts(stor_status); puts("  -  saves: "); putu(stor_saves); putc(10); return 1; }
     if (kstreq(line, "sync")) { puts(stor_save() ? "  saved to disk" : "  no disk"); putc(10); return 1; }
     if (kstreq(line, "ls")) { for (int i = 0; i < NFILE; i++) if (FS[i].used && FS[i].name[0] != '.') { puts("  "); puts(FS[i].name); puts("   "); putu((uint32_t)FS[i].len); puts(" B\n"); } return 1; }
-    if (kstarts(line, "cat ")) { int i = fs_find(line + 4); if (i < 0) { puts("  no such file\n"); return 1; } puts(FS[i].data); if (FS[i].len && FS[i].data[FS[i].len - 1] != '\n') putc('\n'); return 1; }
-    if (kstarts(line, "rm ")) { int i = fs_find(line + 3); if (i < 0) puts("  no such file\n"); else { to_bin(i); puts("  moved to the Recycle Bin\n"); } return 1; }
-    if (kstarts(line, "touch ")) { fs_create(line + 6); return 1; }
+    if (kstarts(line, "cat ")) { if (!shell_home_ok(line + 4, 4)) { puts("  permission denied\n"); return 1; } int i = fs_find(line + 4); if (i < 0) { puts("  no such file\n"); return 1; } puts(FS[i].data); if (FS[i].len && FS[i].data[FS[i].len - 1] != '\n') putc('\n'); return 1; }
+    if (kstarts(line, "rm ")) { if (!shell_home_ok(line + 3, 2)) { puts("  permission denied\n"); return 1; } int i = fs_find(line + 3); if (i < 0) puts("  no such file\n"); else { to_bin(i); puts("  moved to the Recycle Bin\n"); } return 1; }
+    if (kstarts(line, "touch ")) { if (!shell_home_ok(line + 6, 2)) { puts("  permission denied\n"); return 1; } fs_create(line + 6); return 1; }
     if (kstarts(line, "write ")) {          /* write name text... */
         char *p = line + 6, n[28]; int k = 0; while (*p && *p != ' ' && k < 27) n[k++] = *p++; n[k] = 0; while (*p == ' ') p++;
+        if (!shell_home_ok(n, 2)) { puts("  permission denied\n"); return 1; }
         int i = fs_create(n); if (i >= 0) { int L = FS[i].len, m = (int)kstrlen(p); if (L + m + 1 < FMAX) { kmemcpy(FS[i].data + L, p, (uint32_t)m); FS[i].data[L + m] = '\n'; FS[i].len = L + m + 1; FS[i].data[FS[i].len] = 0; } }
         return 1;
     }

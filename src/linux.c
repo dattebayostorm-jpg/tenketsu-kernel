@@ -58,7 +58,8 @@ static void syscall_handler(struct regs *r) {
     case 4: if (!uptr(b, c)) { ret = -14; break; } if (a == 1 || a == 2) { const char *p = (const char *)b; for (uint32_t i = 0; i < c; i++) { putc(p[i]); ser_putc(p[i]); } ret = (int)c; }   /* also to serial: CI reads it */ else ret = -9; break;
     case 146: if (!uptr(b, c * 8)) { ret = -14; break; } if (a == 1 || a == 2) { const uint32_t *iov = (const uint32_t *)b; ret = 0; for (uint32_t i = 0; i < c; i++) { const char *p = (const char *)iov[i * 2]; for (uint32_t k = 0; k < iov[i * 2 + 1]; k++) putc(p[k]); ret += (int)iov[i * 2 + 1]; } } else ret = -9; break;
     case 20: ret = T[T[tcur].owner].pid; break;                               /* getpid: the program, not the thread */
-    case 24: case 47: case 49: case 50: ret = 1000; break;                     /* getuid/getgid/geteuid/getegid */
+    case 24: case 49: ret = (int)login_uid; break;                             /* getuid / geteuid: whoever is signed in */
+    case 47: case 50: ret = 1000; break;                                       /* getgid / getegid */
     case 45: { Task *t = &T[T[tcur].owner]; if (a >= t->brk0 && a < t->brk0 + 32 * 1024 * 1024 && vm_map_range(t->brk, a)) t->brk = a; ret = (int)t->brk; break; }   /* brk: real pages */
     case 122: if (!uptr(a, 390)) { ret = -14; break; } {                                                                /* uname */
         char *u = (char *)a; for (int i = 0; i < 65 * 6; i++) u[i] = 0;
@@ -126,7 +127,11 @@ static int lin_build(int ti, const uint8_t *img, uint32_t size, int ac, char *co
         if (rd32(ph) == 1 && phoff >= off && phoff + (uint32_t)(phent * phnum) <= off + fsz) { phdr_va = rd32(ph + 8) + (phoff - off); break; }
     }
     /* the start-up stack, like Linux: argc, argv[], NULL, envp[], NULL, auxv pairs, AT_NULL; the strings above it */
-    static const char *const envs[] = { "HOME=/home", "PATH=/usb:/home:/bin:/", "TERM=dumb", "LANG=C", "USER=tenketsu", "SHELL=/usb/busybox" };
+    char env_home[80], env_user[48];
+    const char *who = acct_name[0] ? acct_name : "Tenketsu";
+    scpy(env_home, "HOME=/home/", 80); scat(env_home, who);
+    scpy(env_user, "USER=", 48); scat(env_user, who);
+    const char *envs[6] = { env_home, "PATH=/usb:/home:/bin:/", "TERM=dumb", "LANG=C", env_user, "SHELL=/usb/busybox" };
     static uint32_t av[97], ev[65];
     if (ac > 96) ac = 96;
     if (ec > 64) ec = 64;
@@ -137,7 +142,7 @@ static int lin_build(int ti, const uint8_t *img, uint32_t size, int ac, char *co
     sp -= 16; uint32_t rnd = sp;
     for (int i = 0; i < 16; i++) { uint32_t lo_, hi_; __asm__ volatile("rdtsc" : "=a"(lo_), "=d"(hi_)); ((uint8_t *)(uintptr_t)rnd)[i] = (uint8_t)(lo_ ^ (lo_ >> 8) ^ (uint32_t)i * 37u); }
     uint32_t cpu_d; { uint32_t a_, b_, c_; __asm__ volatile("cpuid" : "=a"(a_), "=b"(b_), "=c"(c_), "=d"(cpu_d) : "a"(1)); (void)a_; (void)b_; (void)c_; }
-    uint32_t aux[] = { 3, phdr_va, 4, (uint32_t)phent, 5, (uint32_t)phnum, 6, 4096, 7, 0, 8, 0, 9, entry, 11, 1000, 12, 1000, 13, 1000, 14, 1000,
+    uint32_t aux[] = { 3, phdr_va, 4, (uint32_t)phent, 5, (uint32_t)phnum, 6, 4096, 7, 0, 8, 0, 9, entry, 11, login_uid, 12, login_uid, 13, 1000, 14, 1000,
                        15, plat, 16, cpu_d, 17, 100, 23, 0, 25, rnd, 31, ac ? av[0] : plat, 0, 0 };
     uint32_t nw = 1 + (uint32_t)ac + 1 + (uint32_t)ne + 1 + (uint32_t)(sizeof(aux) / 4);
     sp = (sp - nw * 4) & ~15u;

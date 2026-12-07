@@ -4,7 +4,9 @@
  *
  *  block 0           superblock
  *  bitmap blocks     1 bit per 4 KB block (used / free)
- *  inode table       128-byte inodes: type, size, times, parent, 12 direct + 1 indirect + 1 double-indirect block
+ *  inode table       128-byte inodes: type, size, times, parent, 12 direct + 1 indirect + 1 double-indirect block,
+ *                    plus an owner id and mode bits. A zero owner or mode is an old disk: the admin owns it,
+ *                    and the mode is 0644 for a file or 0755 for a folder.
  *  data blocks       file contents and folders (a folder is a list of 64-byte entries: inode, type, name)
  *
  * Inode 1 is the root folder "/". New disks get /home, /system and /programs. The simple 32-file table the apps
@@ -13,7 +15,8 @@
 #define BS 4096
 #define TK2_MAGIC 0x32534B54u                       /* "TKS2" */
 typedef struct { uint32_t magic, version, nblocks, ninodes, bmap_start, bmap_blocks, itab_start, itab_blocks, data_start, root, free_blocks, free_inodes; char label[32]; } Super;
-typedef struct { uint16_t type, links; uint32_t size, mtime, ctime, direct[12], ind, dind, parent; uint32_t pad[13]; } Inode;   /* 128 bytes */
+typedef struct { uint16_t type, links; uint32_t size, mtime, ctime, direct[12], ind, dind, parent; uint32_t uid; uint16_t mode, gid; uint32_t pad[11]; } Inode;   /* 128 bytes. uid 0 / mode 0 = not stored yet */
+_Static_assert(sizeof(Inode) == 128, "TKFS2 inode is 128 bytes so old disks still line up");
 typedef struct { uint32_t ino; uint8_t type, nlen; char name[58]; } Dirent;                                          /* 64 bytes */
 enum { IT_FREE = 0, IT_FILE = 1, IT_DIR = 2 };
 static Super sb; static int vfs_ok;
@@ -79,6 +82,8 @@ static uint32_t ialloc(int type, uint32_t parent) {
         if (n.type == IT_FREE) {
             for (uint32_t k = 0; k < sizeof(n); k++) ((uint8_t *)&n)[k] = 0;
             n.type = (uint16_t)type; n.links = 1; n.parent = parent; n.ctime = n.mtime = (uint32_t)unix_time();
+            n.uid = login_uid ? login_uid : 1000;                              /* the signed-in user owns a new file */
+            n.mode = (uint16_t)(0x8000u | (uint32_t)(type == IT_DIR ? 0755 : 0644));   /* bit 15: a mode was stored */
             iput(i, &n); sb.free_inodes--; return i;
         }
     }
@@ -221,6 +226,20 @@ static int vfs_rename(const char *from, const char *to) {
 }
 static uint32_t vfs_size(uint32_t ino) { Inode n; iget(ino, &n); return n.size; }
 static int vfs_isdir(uint32_t ino) { Inode n; iget(ino, &n); return n.type == IT_DIR; }
+/* may this login read (4), write (2) or search (1) the file? an admin may always */
+static int vfs_may(uint32_t ino, int need) {
+    if (!ino) return 0;
+    Inode n; iget(ino, &n);
+    return cred_may(n.uid, n.mode, n.type == IT_DIR, need);
+}
+/* password hashes are not for everyone: only the owner can read these two files */
+static void vfs_seal(const char *path) {
+    uint32_t ino = vfs_lookup(path); if (!ino) return;
+    Inode n; iget(ino, &n); if (n.type != IT_FILE) return;
+    n.mode = (uint16_t)(0x8000u | 0600u);
+    if (!n.uid) n.uid = users_admin_uid();
+    iput(ino, &n);
+}
 
 /* ---------------------------------------------------------------- format + mount */
 static int vfs_format(uint32_t sectors) {
@@ -238,7 +257,8 @@ static int vfs_format(uint32_t sectors) {
     }
     sb.free_blocks = sb.nblocks - sb.data_start; sb.free_inodes = sb.ninodes - 2;
     Inode r; for (uint32_t k = 0; k < sizeof(r); k++) ((uint8_t *)&r)[k] = 0;
-    r.type = IT_DIR; r.links = 1; r.parent = 1; r.ctime = r.mtime = (uint32_t)unix_time(); iput(1, &r);
+    r.type = IT_DIR; r.links = 1; r.parent = 1; r.ctime = r.mtime = (uint32_t)unix_time();
+    r.uid = login_uid ? login_uid : 1000; r.mode = (uint16_t)(0x8000u | 0755u); iput(1, &r);
     sb_save(); vfs_ok = 1; cwd_ino = 1; ata_flush();
     vfs_create("/home", IT_DIR); vfs_create("/system", IT_DIR); vfs_create("/programs", IT_DIR);
     return 1;
@@ -267,13 +287,20 @@ static void vfs_sync_from_table(void) {              /* FS[] -> /home: only file
         uint32_t h = file_sum(&FS[i]); int k = synced_find(FS[i].name);
         if (k < 0 || synced_sum[k] != h) {
             scpy(p, "/home/", 64); scat(p, FS[i].name);
-            uint32_t ino = vfs_create(p, IT_FILE);
+            uint32_t ino = vfs_lookup(p);
+            if (ino) { Inode ex; iget(ino, &ex); if (ex.type != IT_FILE) ino = 0; }   /* a home folder lives here: do not wipe it */
+            else ino = vfs_create(p, IT_FILE);
             if (ino) { vfs_truncate(ino); vfs_write(ino, 0, FS[i].data, (uint32_t)FS[i].len); }
         }
         scpy(names[n], FS[i].name, 28); sums[n++] = h;
     }
-    for (int k = 0; k < nsynced; k++) if (fs_find(synced[k]) < 0) { scpy(p, "/home/", 64); scat(p, synced[k]); vfs_unlink(p); }
+    for (int k = 0; k < nsynced; k++) if (fs_find(synced[k]) < 0) {
+        scpy(p, "/home/", 64); scat(p, synced[k]);
+        uint32_t ino = vfs_lookup(p); Inode ex;
+        if (ino) { iget(ino, &ex); if (ex.type == IT_FILE) vfs_unlink(p); }          /* never remove a user's home folder */
+    }
     nsynced = n; for (int k = 0; k < n; k++) { scpy(synced[k], names[k], 28); synced_sum[k] = sums[k]; }
+    vfs_seal("/home/.users"); vfs_seal("/home/.account");                            /* hashes stay private */
 }
 static void vfs_sync_to_table(void) {                /* /home -> FS[] (at boot and after terminal file commands) */
     uint32_t h = vfs_lookup("/home"); if (!h) return;
@@ -363,6 +390,7 @@ static int vfs_cmd2(char *line) {
         const char *p = line[2] ? line + 3 : "/home";
         uint32_t ino = vfs_lookup(p);
         if (!ino || !vfs_isdir(ino)) { puts("  no such folder"); putc(10); return 1; }
+        if (!vfs_may(ino, 1)) { puts("  permission denied"); putc(10); return 1; }
         cwd_ino = ino;
         char a[256]; vfs_abs(p, a);
         char out[256]; int k = 0; out[k++] = '/';               /* tidy the path: handle . and .. */
@@ -379,8 +407,17 @@ static int vfs_cmd2(char *line) {
         out[k] = 0; scpy(cwd_path, out, 256);
         return 1;
     }
-    if (kstarts(line, "mkdir ")) { stor_save(); puts(vfs_create(line + 6, IT_DIR) ? "" : "  could not create the folder\n"); return 1; }
-    if (kstarts(line, "rmdir ")) { int r = vfs_unlink(line + 6); puts(r > 0 ? "" : r < 0 ? "  folder is not empty\n" : "  no such folder\n"); return 1; }
+    if (kstarts(line, "mkdir ")) {
+        char last[58]; uint32_t dir = vfs_parent(line + 6, last);
+        if (!dir || !last[0]) { puts("  could not create the folder\n"); return 1; }
+        if (!vfs_may(dir, 3)) { puts("  permission denied\n"); return 1; }
+        stor_save(); puts(vfs_create(line + 6, IT_DIR) ? "" : "  could not create the folder\n"); return 1;
+    }
+    if (kstarts(line, "rmdir ")) {
+        char last[58]; uint32_t dir = vfs_parent(line + 6, last);
+        if (dir && !vfs_may(dir, 3)) { puts("  permission denied\n"); return 1; }
+        int r = vfs_unlink(line + 6); puts(r > 0 ? "" : r < 0 ? "  folder is not empty\n" : "  no such folder\n"); return 1;
+    }
     if (kstreq(line, "ls") || kstarts(line, "ls ") || kstreq(line, "dir")) {
         stor_save();
         uint32_t d = (line[0] == 'l' && line[2]) ? vfs_lookup(line + 3) : cwd_ino;
@@ -406,6 +443,7 @@ static int vfs_cmd2(char *line) {
     if (kstarts(line, "cat ") && (line[4] == '/' || cwd_ino != vfs_lookup("/home") || fs_find(line + 4) < 0)) {
         uint32_t ino = vfs_lookup(line + 4);
         if (!ino || vfs_isdir(ino)) { puts("  no such file"); putc(10); return 1; }
+        if (!vfs_may(ino, 4)) { puts("  permission denied"); putc(10); return 1; }
         uint32_t sz = vfs_size(ino), off = 0; char b[513];
         while (off < sz && off < 64 * 1024) { int n = vfs_read(ino, off, b, 512); if (n <= 0) break; b[n] = 0; puts(b); off += (uint32_t)n; }
         if (sz > 64 * 1024) { puts("\n  ... (showing the first 64 KB of "); put_size(sz); puts(")"); }
@@ -419,6 +457,13 @@ static int vfs_cmd2(char *line) {
         b[k] = 0;
         if (!a[0] || !b[0]) return 0;
         stor_save();
+        if (!login_admin) {
+            char la[58], lb[58]; uint32_t d1 = vfs_parent(a, la);
+            uint32_t dest = vfs_lookup(b);
+            uint32_t d2 = (dest && vfs_isdir(dest)) ? dest : vfs_parent(b, lb);
+            if ((line[0] == 'm' && !vfs_may(d1, 3)) || !vfs_may(d2, 3)) { puts("  permission denied\n"); return 1; }
+            if (line[0] != 'm') { uint32_t src0 = vfs_lookup(a); if (src0 && !vfs_may(src0, 4)) { puts("  permission denied\n"); return 1; } }
+        }
         if (line[0] == 'm') { puts(vfs_rename(a, b) ? "" : "  could not move it\n"); vfs_sync_to_table(); return 1; }
         uint32_t src = vfs_lookup(a); if (!src || vfs_isdir(src)) { puts("  no such file"); putc(10); return 1; }
         uint32_t dst = vfs_lookup(b);
@@ -431,6 +476,8 @@ static int vfs_cmd2(char *line) {
         vfs_sync_to_table(); return 1;
     }
     if (kstarts(line, "rm ") && (line[3] == '/' || cwd_ino != vfs_lookup("/home") || fs_find(line + 3) < 0)) {
+        char last[58]; uint32_t dir = vfs_parent(line + 3, last);
+        if (dir && !vfs_may(dir, 3)) { puts("  permission denied\n"); return 1; }
         stor_save(); int r = vfs_unlink(line + 3);
         puts(r > 0 ? "" : r < 0 ? "  that folder is not empty\n" : "  no such file\n"); vfs_sync_to_table(); return 1;
     }
