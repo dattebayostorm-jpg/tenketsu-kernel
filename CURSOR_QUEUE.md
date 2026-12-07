@@ -99,3 +99,5 @@ tiny, dynamic) then `hello` prints "Hello, world!".
 Terminal (src/desktop.c / tsh.c and the users code). Never echo or log a password.
 Sockets (job 3) and shared libraries (job 7) are now on main, so busybox wget works inside Tenketsu.
 CI checks: poll at most every 3 minutes with `gh run list` / `gh run view ID --json status` (no `gh run watch`).
+
+Done on `job8-tpkg` (commit `885f085`). `/bin/tpkg` installs bookworm i386 packages with a SHA256 check, and symlinks are followed so GNU hello's dynamic linker loads. Passwords type as `*`. CI run 47894639734: `TPKG TEST: 3/3 passed`, serial `Hello, world!`, dynamic test 4/4, installer OK. See JOB_REPORT.md.

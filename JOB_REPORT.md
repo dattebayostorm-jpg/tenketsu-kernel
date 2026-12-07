@@ -142,3 +142,56 @@ BusyBox unix test: **14/15**
 - TCP only retransmits the SYN, not a lost data segment. QEMU's user-mode network delivered the GET and the status line, so the CI client passed without data retransmit.
 - Listen/accept is implemented and not covered by these tests.
 - `SO_SNDTIMEO` is stored as accepted and does not time out a send. `SO_RCVTIMEO` does.
+
+# Job 8 — tpkg, and passwords shown as asterisks
+
+## What was built
+
+`tools/tpkg` is a BusyBox shell script. The kernel embeds it and writes `/bin/tpkg` (mode 0755) on every successful mount or format. The USB zip also contains `usb/tenketsu/tpkg`. The script's shebang is `#!/usb/busybox sh`, and the terminal runs a `#!` line by loading that interpreter.
+
+- `tpkg update` downloads `http://deb.debian.org/debian/dists/bookworm/main/binary-i386/Packages.xz` with `wget`, streams `unxz` into a tab-separated index under `/var/lib/tpkg/index` (the 49 MB text file is not stored), and prints `TPKG-UPDATE-OK` only when that index contains `hello`.
+- `tpkg install NAME` walks Depends and Pre-Depends, first alternative that exists in the index, with a pending file so the libc6 / libgcc-s1 cycle still unpacks. Each `.deb` is checked with `sha256sum`. A mismatch deletes the file and stops. `ar x` then `tar` unpacks onto `/`, and the member list is kept in `/var/lib/tpkg/installed`.
+- `tpkg list` and `tpkg remove NAME` use that list. A path still named by another package is left in place.
+- PATH for Linux programs is `/usb:/usr/bin:/bin:/home:/`, so `/usr/bin/hello` is found. `LD_LIBRARY_PATH` already lists `/lib/i386-linux-gnu`.
+- Symbolic links are real TKFS2 inodes (type 3). Lookup follows them, so `/lib/ld-linux.so.2` opens the real linker. `lstat` does not follow the last link. `symlink` / `symlinkat`, `readlink` / `readlinkat`, and `chmod` are implemented. `unlink` removes the link itself.
+- BusyBox is built with `ar`, `tar`, `unxz`, seamless xz/gz, `wget`, `sha256sum`, `awk`, and `tr`.
+- A static BusyBox only resolves names listed in `/etc/hosts`. The kernel now looks up `example.com` and `deb.debian.org` and writes both into that file. DNS name parsing follows a pointer that comes after labels, and skips a CNAME to the A record.
+- `chown`, `lchown`, `utimes`, `utimensat`, and `ftruncate64` return success. tar does not check them, and logging each one as an unknown call was slowing the extract.
+- Passwords: `adduser`, `passwd`, and `su` show `*` for a password word on the command line. If the password is left off, the terminal asks and shows `*` (Esc cancels). The lock screen shows `*` and wipes the buffer. A line that contains a password is not saved in history, and the buffer is wiped after the command. The text is not written to the serial log.
+
+`tools/tpkgtest.py` boots a 256 MB disk, runs `/usb/busybox sh /bin/tpkg install hello`, then `/usr/bin/hello`. A SHA256 mismatch fails the step. The step does not use `|| true`.
+
+## CI
+
+Green run: **47894639734** (commit `885f085`).
+https://github.com/dattebayostorm-jpg/tenketsu-kernel/actions/runs/47894639734
+
+Earlier rounds on `job8-tpkg`, each fixed at the cause:
+
+1. Run **47875102057** died in Tools. `apt-get install` was still running when `timeout 600` killed it (exit 124), and `>/dev/null` hid the package. The cap is now 20 minutes, the output is kept, and a failed install is tried once. The job limit is 120 minutes so that wait plus the package download still fit.
+2. Run **47877451510** built and the dynamic test passed. `wget` printed `bad address 'deb.debian.org'` because `/etc/hosts` only contained `example.com`. That name is now resolved and stored beside it.
+3. Run **47886531045** printed `TPKG-UPDATE-OK` and was still extracting when the 15 minute wait ended (`chown32` 212, `utimensat` 320, one `ftruncate64` 194). Those calls now succeed, and the test waits 45 minutes.
+
+## Test results (run 47894639734)
+
+Package manager, required:
+
+- `PASS install hello`
+- `PASS sha256` (gcc-12-base, libgcc-s1, libc6, hello)
+- `PASS hello`
+- Serial: `TPKG-UPDATE-OK`, `tpkg: unpacked gcc-12-base`, `tpkg: unpacked libgcc-s1`, `tpkg: unpacked libc6`, `tpkg: unpacked hello`, `TPKG-INSTALLED hello`, `Hello, world!`
+- `TPKG TEST: 3/3 passed`
+
+Also required, and green: Build, dynamic linking `DYNAMIC LINK TEST: 4/4 passed`, the desktop video, program files, Tenketsu Boot, and `INSTALLER OK: True`. BusyBox unix test printed `BUSYBOX UNIX TEST: 15/15 passed`. Publish was skipped (it only publishes from main).
+
+## Not finished
+
+- `mprotect` still does not change page permissions. `munmap` still keeps the frames until the process exits.
+- `openat` and `readlinkat` still treat a relative path as relative to the current folder, not to some other directory fd.
+- No vDSO. `pread64` still rejects an offset at or above 4 GB.
+- The TCP stack still does not retransmit our own data segments.
+- No hard links. A `.deb` whose data archive is zstd is refused (`data.tar.zst`). Bookworm hello and libc6 are xz.
+- Provides in the index is a fallback for a virtual name. It is not a full Debian provider search.
+- BusyBox still resolves only the names written into `/etc/hosts` (`example.com` and `deb.debian.org`). Another host would need the same treatment.
+- `chown` and `utimensat` report success and do not store the owner or the file time. `ftruncate64` reports success and does not shrink a file.
+- The package index is about 17 MB. Writing it through 4 KB blocks is most of the install time.
