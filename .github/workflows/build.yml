@@ -4,11 +4,18 @@ permissions: {contents: write}
 jobs:
   kernel:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Tools
-        run: sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq && sudo DEBIAN_FRONTEND=noninteractive timeout 600 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install --no-install-recommends -y -qq gcc-multilib grub-pc-bin grub-common xorriso mtools qemu-system-x86 imagemagick socat ffmpeg grub-efi-amd64-bin fonts-noto-core fonts-noto-color-emoji fonts-dejavu-core python3-pil gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 dosfstools ovmf >/dev/null
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq
+          # qemu, mingw and the Noto fonts have taken longer than 10 minutes on a slow mirror.
+          # timeout then returned 124 while apt was still working, and >/dev/null hid which package.
+          install_tools() {
+            sudo DEBIAN_FRONTEND=noninteractive timeout 1200 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install --no-install-recommends -y -qq gcc-multilib grub-pc-bin grub-common xorriso mtools qemu-system-x86 imagemagick socat ffmpeg grub-efi-amd64-bin fonts-noto-core fonts-noto-color-emoji fonts-dejavu-core python3-pil gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 dosfstools ovmf
+          }
+          install_tools || install_tools
       - name: Compiler defaults
         run: gcc --version | head -1; gcc -Q --help=target -m64 | grep -E '^\s+-march=|^\s+-mtune=' ; lsb_release -ds
       - name: Build
