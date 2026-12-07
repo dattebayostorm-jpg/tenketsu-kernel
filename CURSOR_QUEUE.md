@@ -64,3 +64,32 @@ disk's EFI partition. SAFETY FIRST: only to a disk that disk_blank() says is EMP
 to an EFI partition the user names, after typing the disk's size to confirm; never touch a disk with Windows on it
 without a second confirmation. Write a GPT with one EFI System Partition (FAT32) + a TKFS2 data partition. Test in CI
 with a blank qemu disk: install, then boot that disk alone under OVMF (see tools/uefitest.py) and check the serial log.
+## Job 7 - Dynamic linking (shared libraries, ld-linux.so.2)
+Today the Linux loader (src/linux.c lin_build) only runs STATIC i386 ELF files. Make dynamically linked i386 programs
+run: if the ELF has PT_INTERP (usually /lib/ld-linux.so.2), load that interpreter ELF too (from Tenketsu's disk or
+/usb, via run_file_load in runfile.c) at a free base address in the program window (e.g. 0x30000000, below the mmap
+area - check VM_WIN_LO/HI in vm.c and the lazy ranges), jump to ITS entry, and give the auxiliary vector AT_BASE (7) =
+interpreter base, AT_PHDR/AT_PHNUM/AT_ENTRY of the program. The interpreter then mmaps the .so files itself: make
+sure linuxfs.c l_mmap supports what ld.so needs - file-backed MAP_PRIVATE maps at an offset, MAP_FIXED file maps over
+an earlier reservation, PROT flags (mprotect can stay a no-op), and munmap of a range. Also: openat with O_CLOEXEC,
+pread64, fstat64 on library files, readlink /proc/self/exe (process.c), and a search path - ld.so looks in /lib and
+/usr/lib, so create those folders on Tenketsu's disk if missing (vfs.c). ET_DYN programs (PIE) must load at a base
+(e.g. 0x08048000 rounded) too.
+Test (CI): in .github/workflows/build.yml build a tiny DYNAMIC program (gcc -m32 hello.c, no -static) and copy the
+needed libs from the runner (ldd shows them: /lib/ld-linux.so.2, /lib/i386-linux-gnu/libc.so.6 ...) onto the FAT32
+test disk keeping their paths under a folder; since /usb is mounted at /usb, start it with the interpreter path
+fixed: simplest is to copy the libs to Tenketsu's disk at /lib/... first from the test (BusyBox `cp -r /usb/lib /`) then
+run /usb/dynhello. It must print its marker. Then try a bigger dynamic program the same way (e.g. the runner's 32-bit
+`python3` is not available - use `gcc -m32` built test programs that use libm and libpthread dynamically).
+
+Done on `job7-dynlink` (commit `2d4b446`). `lin_build` loads `PT_INTERP` at `0x18000000`, starts there, and passes the program's phdr/entry plus `AT_BASE`. PIE loads at `0x08048000`. `l_mmap` does file-backed `MAP_PRIVATE` and `MAP_FIXED`; `munmap` drops the PTEs. CI run 47847523160 attempt 2: dynamic test 4/4 (`DYN-HELLO-OK`, `DYN-MATH-OK`, `DYN-THREAD-OK`). See JOB_REPORT.md. Still no-op: mprotect, directory-fd relative openat, symlinks, vDSO. Ctrl+C remains the old 13/14.
+
+## Job 8 - tpkg: a package manager in the terminal (needs Job 3 sockets + Job 7)
+A shell script `tpkg` (run by BusyBox sh, stored at /bin/tpkg on Tenketsu's disk, shipped in the release/USB package)
+that installs real Debian i386 packages: `tpkg update` downloads the Debian bookworm i386 Packages.xz index
+(http://deb.debian.org/debian/dists/bookworm/main/binary-i386/Packages.xz) with busybox wget, unxz;
+`tpkg install NAME` resolves Depends recursively from the index, downloads each .deb, unpacks with
+`busybox dpkg-deb -x pkg.deb /` (or ar + tar), records it in /var/lib/tpkg/installed; `tpkg list`, `tpkg remove NAME`
+(using the file list it recorded). HTTPS is not needed (Debian mirrors serve http; .deb files are checked against the
+SHA256 in the index with busybox sha256sum - REQUIRED, refuse on mismatch). Test: `tpkg install hello` (GNU hello,
+tiny, dynamic) then `hello` prints "Hello, world!".

@@ -9,8 +9,9 @@
  *                    and the mode is 0644 for a file or 0755 for a folder.
  *  data blocks       file contents and folders (a folder is a list of 64-byte entries: inode, type, name)
  *
- * Inode 1 is the root folder "/". New disks get /home, /system and /programs. The simple 32-file table the apps
- * use (FS[] in desktop.c) is kept in sync with /home, so every existing app keeps working.
+ * Inode 1 is the root folder "/". New disks get /home, /system, /programs, /lib and /usr/lib (where the dynamic
+ * linker looks for shared libraries). The simple 32-file table the apps use (FS[] in desktop.c) is kept in
+ * sync with /home, so every existing app keeps working.
  */
 #define BS 4096
 #define TK2_MAGIC 0x32534B54u                       /* "TKS2" */
@@ -240,6 +241,11 @@ static void vfs_seal(const char *path) {
     if (!n.uid) n.uid = users_admin_uid();
     iput(ino, &n);
 }
+/* folders every disk should have. vfs_create keeps one that is already there, so this is safe on old disks. */
+static void vfs_std_dirs(void) {
+    vfs_create("/home", IT_DIR); vfs_create("/system", IT_DIR); vfs_create("/programs", IT_DIR);
+    vfs_create("/lib", IT_DIR); vfs_create("/usr", IT_DIR); vfs_create("/usr/lib", IT_DIR);
+}
 
 /* ---------------------------------------------------------------- format + mount */
 static int vfs_format(uint32_t sectors) {
@@ -260,7 +266,7 @@ static int vfs_format(uint32_t sectors) {
     r.type = IT_DIR; r.links = 1; r.parent = 1; r.ctime = r.mtime = (uint32_t)unix_time();
     r.uid = login_uid ? login_uid : 1000; r.mode = (uint16_t)(0x8000u | 0755u); iput(1, &r);
     sb_save(); vfs_ok = 1; cwd_ino = 1; ata_flush();
-    vfs_create("/home", IT_DIR); vfs_create("/system", IT_DIR); vfs_create("/programs", IT_DIR);
+    vfs_std_dirs();
     return 1;
 }
 static int vfs_mount(void) {
@@ -335,6 +341,7 @@ static void stor_init(void) {
     if (!stor_ok) { scpy(stor_status, "no disk - files stay in memory", 64); dbg("disk: none\n"); return; }
     char b[16]; num_str(stor_sectors / 2048, b);
     if (vfs_mount()) {
+        vfs_std_dirs();                                             /* /lib and /usr/lib for shared libraries, if this disk predates them */
         vfs_sync_to_table(); vfs_home();
         scpy(stor_status, "TKFS2 on disk (", 64); scat(stor_status, b); scat(stor_status, " MB)");
         dbg("disk: loaded files\n");

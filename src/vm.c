@@ -4,6 +4,8 @@
  * Layout every program sees (all addresses 32-bit, since programs run in 32-bit compatibility mode):
  *   0x00000000 - 0x07FFFFFF   kernel (identity mapped, KERNEL ONLY: a program touching it is stopped)
  *   0x08000000 - 0x3FFFFFFF   the program's own memory (4 KB pages backed by frames from the page allocator)
+ *                            a dynamically linked program sits near 0x08048000; its interpreter (ld.so)
+ *                            is loaded near 0x18000000, below the mmap area at 0x20000000
  *   0x40000000 - 0xFFFFFFFF   kernel identity map (framebuffer, devices) - KERNEL ONLY
  * The kernel also sees all physical memory at 0xFFFF800000000000 (P2V) to edit page tables.
  * Pages in "lazy" ranges (heap, stack) are only given memory when first touched (demand paging, via page faults).
@@ -172,6 +174,21 @@ static int vm_share_from(VSpace *src) {
 fail:
     if (changed && flush) write_cr3(src->pml4);
     return 0;
+}
+/* drop pages in [lo, hi). The frames stay on this program's list and are freed when it exits, so a later
+   map of the same address gets a fresh page and nothing is freed twice. A shared copy-on-write frame keeps
+   its reference here until exit, so the other process still sees the right count. */
+static void vm_unmap(uint32_t lo, uint32_t hi) {
+    if (!vsp) return;
+    lo &= ~0xFFFu;
+    for (uint32_t va = lo; va < hi && va >= lo; va += 4096) {
+        if (va < VM_WIN_LO || va >= VM_WIN_HI) return;
+        uint64_t *P2 = P2V(vsp->pd); uint32_t di = va >> 21;
+        if (!(P2[di] & 1)) continue;
+        uint64_t *P1 = P2V(P2[di] & ~0xFFFull);
+        P1[(va >> 12) & 511] = 0;
+    }
+    if (vsp->active) write_cr3(vsp->pml4);
 }
 static int vm_shared_pages(const VSpace *s) {
     int n = 0; if (!s) return 0;
