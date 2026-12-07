@@ -54,6 +54,15 @@ typ("/usb/hello one two\n"); wait_for("SDK HELLO", 10); time.sleep(1)
 typ("/usb/files\n"); wait_for("SDK FILES", 10); time.sleep(1)
 typ("/usb/threads\n"); wait_for("SDK THREADS", 20); time.sleep(1)
 shot("96-sdk-programs")
+# SDK 0.2: a program opens a real desktop window, animates it, and gets a key press from the window
+typ("/usb/balls &
+"); wait_for("SDK GFX OK", 25); time.sleep(1.5)
+shot("96b-sdk-window")
+tap("q"); wait_for("SDK GFX BYE", 10); time.sleep(1)
+typ("/usb/sketch &
+"); time.sleep(3)
+shot("96c-sdk-sketch")
+tap("s"); wait_for("SDK SKETCH SAVED", 10); time.sleep(1)
 typ("clear\n"); time.sleep(0.5)
 typ("/usb/bench.exe\n"); time.sleep(8)
 shot("97-exe-from-usb")
@@ -63,10 +72,12 @@ shot("98-program-files")
 q.terminate(); time.sleep(2)
 L = log()
 keep = [l for l in L.splitlines() if l.startswith(("  [", "  argv", "  sqrt", "  notes", "  /usb", "  time()", "  4 threads", "GLIBC", "Hello from", "SDK", "  wrote", "  read back",
-        "  argument", "run:", "linux: unknown", "user program crashed", "task:"))]
+        "  argument", "run:", "SDK GFX", "SDK SKETCH", "linux: unknown", "user program crashed", "task:"))]
 print("\n".join(keep))
 glibc = "GLIBC TEST PASSED" in L
 print("glibc C program passed every check:", glibc)
+print("SDK 0.2 window program (frames + key event):", "SDK GFX OK" in L and "SDK GFX KEY q" in L)
+print("SDK 0.2 sketch saved a file:", "SDK SKETCH SAVED" in L)
 print("Tenketsu SDK programs OK:", all(x in L for x in ("SDK HELLO OK", "SDK FILES OK", "SDK THREADS OK")))
 exe_started = "run: started /usb/bench.exe" in L
 crashed = "user program crashed" in L.split("run: started /usb/bench.exe")[-1] if exe_started else True

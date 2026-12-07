@@ -1,4 +1,4 @@
-# Tenketsu SDK 0.1
+# Tenketsu SDK 0.2
 
 Make your own programs for Tenketsu OS.
 
@@ -16,7 +16,7 @@ The Tenketsu SDK uses the Linux i386 system-call interface, so an SDK program al
 
 ```sh
 sudo apt install gcc-multilib          # 32-bit support for gcc
-make -C sdk                            # builds out/hello, out/files, out/threads
+make -C sdk                            # builds out/hello, out/files, out/threads, out/balls, out/sketch
 ```
 
 Copy the programs onto a USB stick formatted as **FAT32**, plug it in, open the Terminal in Tenketsu and type:
@@ -26,6 +26,8 @@ ls /usb
 /usb/hello one two
 /usb/files
 /usb/threads
+/usb/balls &        # opens a window: bouncing balls (click, Space, Q)
+/usb/sketch &       # opens a window: draw with the mouse, S saves /home/sketch.ppm
 ```
 
 Add `&` at the end to run a program in the background. `tasks` lists running programs; `kill <pid>` stops one.
@@ -56,6 +58,8 @@ Save it as `sdk/myapp.c`, then `make -C sdk APP=myapp`. The program is `sdk/out/
 | Files | `tk_open`, `tk_read`, `tk_write`, `tk_close`, `tk_read_file`, `tk_write_file`, `tk_mkdir`, `tk_remove`, `tk_exists` |
 | Memory | `tk_alloc` (zeroed pages) |
 | Threads | `tk_thread_start`, `tk_join` |
+| Windows (0.2) | `tk_window_open`, `tk_show`, `tk_poll`, `tk_wait`, `tk_window_close` |
+| Drawing (0.2) | `tk_clear`, `tk_pixel`, `tk_rect`, `tk_line`, `tk_circle`, `tk_text` (the OS's own fonts), `tk_text_width`, `tk_font_height` |
 
 Files: your program can read and write anywhere on Tenketsu's disk (`/home` is a good place). The USB stick (`/usb`) is read-only for now.
 
@@ -73,3 +77,34 @@ programs (build with `-static`). These are next on the roadmap.
 Tenketsu loads the ELF file into a private, protected address space and runs it in user mode (ring 3). Each
 `int 0x80` system call is answered by Tenketsu's own kernel code (written from scratch, see `src/linux.c` and
 `src/linuxfs.c`). Windows `.exe` files go to Tenketsu's own PE loader and Windows API layer (`src/win32.c`).
+
+## Windows and graphics (new in 0.2)
+
+A program can open real desktop windows. It draws into its own pixel buffer (`win.pix`, one `0xRRGGBB` number per
+pixel) and calls `tk_show` to put the frame on screen. Keys and mouse clicks in the window come back as events.
+
+```c
+#define TK_MAIN
+#include "tenketsu.h"
+
+int tk_main(int argc, char **argv) {
+    tk_window win;
+    if (tk_window_open(&win, 400, 300, "My window") < 0) return 1;
+    tk_event ev;
+    for (;;) {
+        while (tk_poll(&win, &ev)) {
+            if (ev.type == TK_EV_CLOSE) return 0;              /* the user clicked the red button */
+            if (ev.type == TK_EV_DOWN) tk_circle(&win, ev.x, ev.y, 10, 0x22D3EE);
+        }
+        tk_text(&win, 20, 20, "Click anywhere", 0xFFFFFF, TK_FONT_UI);
+        tk_show(&win);
+        tk_sleep_ms(16);
+    }
+}
+```
+
+Events: `TK_EV_KEY` (`ev.key`), `TK_EV_DOWN` / `TK_EV_UP` / `TK_EV_DRAG` (`ev.x`, `ev.y`), `TK_EV_CLOSE`.
+Use `tk_wait` instead of `tk_poll` for apps that only change when the user does something: the program then uses no
+CPU while it waits. Up to 4 program windows can be open at once; they close when the program exits.
+Windows are a Tenketsu feature (system calls 1000-1007), so `balls` and `sketch` run on Tenketsu only; the rest of
+the SDK also runs on Linux.

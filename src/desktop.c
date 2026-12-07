@@ -1140,6 +1140,7 @@ static void draw_widget(void) {
 
 /* launcher (search) */
 static int lmatch(int a) {
+    if (AI[a].cmd[0] == '_') return 0;                 /* program windows (gfx.c) are not apps to launch */
     if (AI[a].store && !W[a].inst) return 0;
     if (!lqn) return 1;
     const char *n = AI[a].name;
@@ -1414,6 +1415,7 @@ static void on_release(int x, int y) {
 #include "win32.c"
 #include "runfile.c"
 #include "process.c"
+#include "gfx.c"
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
     if (acct_cmd(line)) return 1;
@@ -1444,7 +1446,7 @@ static int term_extra(char *line) {
         int i = fs_create(n); if (i >= 0) { int L = FS[i].len, m = (int)kstrlen(p); if (L + m + 1 < FMAX) { kmemcpy(FS[i].data + L, p, (uint32_t)m); FS[i].data[L + m] = '\n'; FS[i].len = L + m + 1; FS[i].data[FS[i].len] = 0; } }
         return 1;
     }
-    if (kstreq(line, "apps")) { for (int a = 0; a < NAPP; a++) { puts("  "); puts(AI[a].cmd); if (AI[a].store && !W[a].inst) puts("  (App Store)"); putc('\n'); } return 1; }
+    if (kstreq(line, "apps")) { for (int a = 0; a < NAPP; a++) { if (AI[a].cmd[0] == '_') continue; puts("  "); puts(AI[a].cmd); if (AI[a].store && !W[a].inst) puts("  (App Store)"); putc('\n'); } return 1; }
     if (kstarts(line, "open ")) {
         for (int a = 0; a < NAPP; a++) if (kstreq(line + 5, AI[a].cmd) || kstreq(line + 5, AI[a].name)) { want_open = a; puts("  opening "); puts(AI[a].name); putc('\n'); return 1; }
         puts("  no app called "); puts(line + 5); puts("  (type apps)\n"); return 1;
@@ -1493,6 +1495,7 @@ static void desktop(void) {
     ext_register(EXT_J, 1);
     ext_register(EXT_F, 1);
     ext_register(EXT_A, 10); ext_register(EXT_B, 10); ext_register(EXT_C, 10); ext_register(EXT_D, 10);
+    pw_register();                                      /* windows for SDK programs (gfx.c) */
     for (int a = 0; a < NAPP; a++) W[a].inst = !AI[a].store;
     fs_init();
     stor_init();
@@ -1541,6 +1544,7 @@ static void desktop(void) {
             }
         }
         if (want_open >= 0) { open_app(want_open); want_open = -1; }
+        pw_desktop_tick();
         for (int a = 0; a < NAPP; a++) if (W[a].open) app_tick(a);
         fx_tick();
         stor_tick();

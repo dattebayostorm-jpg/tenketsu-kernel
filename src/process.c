@@ -13,6 +13,7 @@
  * EINTR when a signal is waiting - so a busy machine never gets stuck in the kernel.
  * Not yet: copy-on-write (fork copies every page now), job control (Ctrl+Z), poll/select on pipes, sockets.
  */
+static int gfx_sys(int n, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e);   /* gfx.c: windows for programs */
 static char lpexe[NTASK][128];                       /* each program's own file (for /proc/self/exe) */
 typedef struct { uint32_t handler, flags, restorer; uint64_t mask; } LSig;
 static LSig lsa[NTASK][65];                          /* signal actions, per program */
@@ -520,6 +521,6 @@ static int proc_sys(struct regs *r, int n) {
     case 205: case 80: return 0;                                         /* getgroups: none */
     case 206: case 81: case 213: case 214: case 23: case 46: case 203: case 204: case 208: case 210: return 0;   /* set*id: fine */
     case 43: { if (a && uok(a, 16)) { uint32_t *w = (uint32_t *)(uintptr_t)a; w[0] = T[o].cpu_ticks; w[1] = 0; w[2] = 0; w[3] = 0; } return (int)ticks; }   /* times */
-    default: return LNONE;
+    default: if (n >= 1000 && n < 1010) return gfx_sys(n, a, b, c, d, e); return LNONE;
     }
 }
