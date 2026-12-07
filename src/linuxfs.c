@@ -81,9 +81,9 @@ static int lpath(uint32_t ua, char *p) {
 }
 static int is_usb(const char *p) { return p[0] == '/' && p[1] == 'u' && p[2] == 's' && p[3] == 'b' && (p[4] == 0 || p[4] == '/'); }
 /* what is at this path?  1 TKFS, 3 FAT, 4 /dev/null, 1x terminal; 0 = missing */
-typedef struct { int kind, dir; uint32_t ino, clus, size, mtime; } LObj;
+typedef struct { int kind, dir; uint32_t ino, clus, size, mtime, uid, mode; } LObj;   /* mode bit 16 set means the permission bits are real */
 static int lfind(const char *p, LObj *o) {
-    o->kind = 0; o->dir = 0; o->ino = o->clus = o->size = o->mtime = 0;
+    o->kind = 0; o->dir = 0; o->ino = o->clus = o->size = o->mtime = o->uid = o->mode = 0;
     if (kstreq(p, "/dev/null")) { o->kind = 4; return 1; }
     if (kstreq(p, "/dev/tty") || kstreq(p, "/dev/stdout") || kstreq(p, "/dev/stderr") || kstreq(p, "/dev/stdin")) { o->kind = 1; return 1; }
     if (is_usb(p)) {
@@ -94,7 +94,10 @@ static int lfind(const char *p, LObj *o) {
     if (!vfs_ok) return 0;
     uint32_t ino = vfs_lookup(p); if (!ino) return 0;
     Inode n; iget(ino, &n);
-    o->kind = 2; o->dir = n.type == IT_DIR; o->ino = ino; o->size = n.size; o->mtime = n.mtime; return 1;
+    o->kind = 2; o->dir = n.type == IT_DIR; o->ino = ino; o->size = n.size; o->mtime = n.mtime;
+    o->uid = n.uid;
+    { uint32_t perm = (n.mode & 0x8000u) ? (n.mode & 07777u) : (n.type == IT_DIR ? 0755u : 0644u); o->mode = 0x10000u | perm; }
+    return 1;
 }
 static LFd *fdp(int fd) { if (fd < 0 || fd >= LFDN) return 0; LFd *f = &lfd[T[tcur].owner][fd]; return f->kind ? f : 0; }
 static int fd_new(int from) { LFd *t = lfd[T[tcur].owner]; for (int i = from; i < LFDN; i++) if (!t[i].kind) return i; return -24; }   /* EMFILE */
@@ -107,14 +110,23 @@ static void lin_fds_init(int ti, const char *cwd) {
 static void lput64(uint8_t *b, uint64_t v) { for (int i = 0; i < 8; i++) b[i] = (uint8_t)(v >> (8 * i)); }
 static void lput32(uint8_t *b, uint32_t v) { for (int i = 0; i < 4; i++) b[i] = (uint8_t)(v >> (8 * i)); }
 static void bzero_(uint8_t *b, uint32_t n) { for (uint32_t i = 0; i < n; i++) b[i] = 0; }
-static uint32_t lmode(const LObj *o) { return o->kind == 5 ? 0010600 : o->kind == 1 || o->kind == 4 ? 0020666 : o->dir ? 0040755 : 0100644; }
+static uint32_t luid(const LObj *o) { return o->kind == 2 ? (o->uid ? o->uid : users_admin_uid()) : 1000; }   /* a missing owner is the admin */
+static uint32_t lmode(const LObj *o) {
+    if (o->kind == 5) return 0010600;
+    if (o->kind == 1 || o->kind == 4) return 0020666;
+    if (o->kind == 2) {
+        uint32_t perm = (o->mode & 0x10000u) ? (o->mode & 07777u) : (o->dir ? 0755u : 0644u);
+        return (o->dir ? 0040000u : 0100000u) | perm;
+    }
+    return o->dir ? 0040755 : 0100644;
+}
 /* struct stat64 (i386, 96 bytes) */
 static int fill_stat64(uint32_t ua, const LObj *o) {
     if (!uok(ua, 96)) return -14;
     uint8_t *b = (uint8_t *)(uintptr_t)ua; bzero_(b, 96);
     uint32_t ino = o->kind == 2 ? o->ino : o->kind == 3 ? o->clus : 1;
     lput64(b + 0, (uint64_t)o->kind); lput32(b + 12, ino); lput32(b + 16, lmode(o)); lput32(b + 20, 1);
-    lput32(b + 24, 1000); lput32(b + 28, 1000); lput64(b + 44, o->size); lput32(b + 52, 4096); lput64(b + 56, (o->size + 511) / 512);
+    lput32(b + 24, luid(o)); lput32(b + 28, 1000); lput64(b + 44, o->size); lput32(b + 52, 4096); lput64(b + 56, (o->size + 511) / 512);
     lput32(b + 64, o->mtime); lput32(b + 72, o->mtime); lput32(b + 80, o->mtime); lput64(b + 88, ino);
     return 0;
 }
@@ -123,7 +135,7 @@ static int fill_statx(uint32_t ua, const LObj *o) {
     if (!uok(ua, 256)) return -14;
     uint8_t *b = (uint8_t *)(uintptr_t)ua; bzero_(b, 256);
     uint32_t ino = o->kind == 2 ? o->ino : o->kind == 3 ? o->clus : 1;
-    lput32(b + 0, 0x7FF); lput32(b + 4, 4096); lput32(b + 16, 1); lput32(b + 20, 1000); lput32(b + 24, 1000);
+    lput32(b + 0, 0x7FF); lput32(b + 4, 4096); lput32(b + 16, 1); lput32(b + 20, luid(o)); lput32(b + 24, 1000);
     b[28] = (uint8_t)lmode(o); b[29] = (uint8_t)(lmode(o) >> 8);
     lput64(b + 32, ino); lput64(b + 40, o->size); lput64(b + 48, (o->size + 511) / 512);
     lput64(b + 64, o->mtime); lput64(b + 80, o->mtime); lput64(b + 96, o->mtime); lput64(b + 112, o->mtime);
@@ -131,8 +143,12 @@ static int fill_statx(uint32_t ua, const LObj *o) {
     return 0;
 }
 static void fd_obj(const LFd *f, LObj *o) {
-    o->kind = f->kind; o->dir = f->dir; o->ino = f->ino; o->clus = f->clus; o->size = f->size; o->mtime = 0;
-    if (f->kind == 2) { Inode n; iget(f->ino, &n); o->size = n.size; o->mtime = n.mtime; }
+    o->kind = f->kind; o->dir = f->dir; o->ino = f->ino; o->clus = f->clus; o->size = f->size; o->mtime = 0; o->uid = 0; o->mode = 0;
+    if (f->kind == 2) {
+        Inode n; iget(f->ino, &n); o->size = n.size; o->mtime = n.mtime; o->uid = n.uid; o->dir = n.type == IT_DIR;
+        uint32_t perm = (n.mode & 0x8000u) ? (n.mode & 07777u) : (n.type == IT_DIR ? 0755u : 0644u);
+        o->mode = 0x10000u | perm;
+    }
     if (f->kind == 5) o->size = pipe_avail((LFd *)f);
 }
 static void term_write(const char *p, uint32_t n) { for (uint32_t i = 0; i < n; i++) { putc(p[i]); ser_putc(p[i]); } }
@@ -169,10 +185,43 @@ static int l_write(int fd, uint32_t buf, uint32_t n) {
     if (r > 0) f->pos += (uint32_t)r;
     return r < 0 ? -28 : r;
 }
+/* search (x) on every folder above the last name. 1 = allowed, 0 = EACCES */
+static int path_may_search(const char *path) {
+    if (login_admin || !vfs_ok || is_usb(path)) return 1;
+    char tmp[256]; scpy(tmp, path, 256);
+    int L = (int)kstrlen(tmp);
+    while (L > 1 && tmp[L - 1] == '/') tmp[--L] = 0;
+    while (L > 1 && tmp[L - 1] != '/') L--;
+    tmp[L] = 0;
+    { Inode n; iget(1, &n); if (!cred_may(n.uid, n.mode, 1, 1)) return 0; }
+    if (!tmp[0] || (tmp[0] == '/' && !tmp[1])) return 1;
+    uint32_t cur = 1; const char *s = tmp;
+    while (*s) {
+        while (*s == '/') s++;
+        if (!*s) break;
+        char part[58]; int k = 0; while (*s && *s != '/' && k < 57) part[k++] = *s++;
+        part[k] = 0;
+        uint32_t nxt = dir_find(cur, part);
+        if (!nxt) return 1;                                            /* missing: the caller reports "no such file" */
+        Inode n; iget(nxt, &n);
+        if (!cred_may(n.uid, n.mode, n.type == IT_DIR, 1)) return 0;
+        cur = nxt;
+    }
+    return 1;
+}
+/* 0 = the folder may be changed, -13 = EACCES, -2 = the folder is not there */
+static int parent_may_write(const char *path) {
+    if (login_admin || !vfs_ok || is_usb(path)) return 0;
+    char last[58]; uint32_t dir = vfs_parent(path, last);
+    if (!dir || !last[0]) return -2;
+    return vfs_may(dir, 3) ? 0 : -13;
+}
+static int ino_perm(uint32_t ino, int need) { return vfs_may(ino, need); }
 static int l_open(uint32_t upath, uint32_t flags) {
     char p[256]; if (!lpath(upath, p)) return -14;
     int acc = (int)(flags & 3), creat = (flags & 0x40) != 0, excl = (flags & 0x80) != 0, trunc = (flags & 0x200) != 0, wantdir = (flags & 0x10000) != 0;
     LObj o; int have = lfind(p, &o);
+    if (!path_may_search(p)) return -13;                               /* EACCES: a folder on the way cannot be searched */
     if (have && creat && excl) return -17;                             /* EEXIST */
     if (!have) {
         if (!creat) return -2;                                         /* ENOENT */
@@ -183,6 +232,7 @@ static int l_open(uint32_t upath, uint32_t flags) {
             if (!lfind(p, &o)) return -5;
         } else {
             if (!vfs_ok) return -30;
+            int pe = parent_may_write(p); if (pe) return pe;
             uint32_t ino = vfs_create(p, IT_FILE); if (!ino) return -2;
             if (!lfind(p, &o)) return -2;
         }
@@ -190,6 +240,11 @@ static int l_open(uint32_t upath, uint32_t flags) {
     if (wantdir && !o.dir) return -20;                                  /* ENOTDIR */
     if (o.dir && acc) return -21;                                       /* EISDIR */
     if (o.kind == 3 && trunc && acc && !o.dir) { int tr = fat_truncate(&o.clus, &o.size, o.ino); if (tr < 0) return tr; }
+    if (o.kind == 2) {
+        int need = o.dir ? 4 : (acc == 0 ? 4 : acc == 1 ? 2 : 6);       /* read, write, or both */
+        if (trunc && !o.dir) need |= 2;
+        if (!ino_perm(o.ino, need)) return -13;                        /* EACCES */
+    }
     if (o.kind == 2 && trunc && acc && !o.dir) { vfs_truncate(o.ino); o.size = 0; }
     int fd = fd_new(0); if (fd < 0) return fd;
     LFd *f = &lfd[T[tcur].owner][fd];
@@ -360,10 +415,16 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
     case 220: R = l_getdents64((int)a, b, c); break;
     case 33: case 307: case 439: {                                      /* access, faccessat, faccessat2 */
         if (!lpath(n == 33 ? a : b, p)) { R = -14; break; }
-        R = lfind(p, &o) ? 0 : -2; break; }
+        if (!lfind(p, &o)) { R = -2; break; }
+        if (!path_may_search(p)) { R = -13; break; }
+        { int mode = n == 33 ? (int)b : (int)c;                         /* R_OK 4, W_OK 2, X_OK 1; 0 = just "is it there" */
+          if (o.kind == 2 && (mode & 7) && !ino_perm(o.ino, mode & 7)) { R = -13; break; } }
+        R = 0; break; }
     case 39: case 296: {                                                /* mkdir, mkdirat */
         if (!lpath(n == 39 ? a : b, p)) { R = -14; break; }
         if (lfind(p, &o)) { R = -17; break; }
+        if (!path_may_search(p)) { R = -13; break; }
+        { int pe = parent_may_write(p); if (pe) { R = pe; break; } }
         if (is_usb(p)) { uint32_t c, loc; R = fat_create(p, 1, &c, &loc); (void)c; (void)loc; break; }
         if (!vfs_ok) { R = -30; break; }
         R = vfs_create(p, IT_DIR) ? 0 : -2; break; }
@@ -371,6 +432,8 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
         uint32_t up = n == 301 ? b : a; int rmdir = n == 40 || (n == 301 && (c & 0x200));
         if (!lpath(up, p)) { R = -14; break; }
         if (!lfind(p, &o)) { R = -2; break; }
+        if (!path_may_search(p)) { R = -13; break; }
+        { int pe = parent_may_write(p); if (pe) { R = pe; break; } }
         if (o.dir && !rmdir) { R = -21; break; }
         if (!o.dir && rmdir) { R = -20; break; }
         if (o.kind == 3) { R = fat_unlink(p, rmdir); break; }
@@ -379,6 +442,8 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
     case 38: case 302: case 353: {                                      /* rename, renameat, renameat2 */
         char q[256];
         if (!lpath(n == 38 ? a : b, p) || !lpath(n == 38 ? b : d, q)) { R = -14; break; }
+        if (!path_may_search(p) || !path_may_search(q)) { R = -13; break; }
+        { int e1 = parent_may_write(p), e2 = parent_may_write(q); if (e1) { R = e1; break; } if (e2) { R = e2; break; } }
         if (is_usb(p) || is_usb(q)) { R = (is_usb(p) && is_usb(q)) ? fat_rename(p, q) : -18; break; }   /* EXDEV across disks */
         R = vfs_rename(p, q) ? 0 : -2; break; }
     case 85: case 305: R = -2; break;                                   /* readlink: no symbolic links (not even /proc/self/exe) */
@@ -389,6 +454,7 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
     case 12: {                                                          /* chdir */
         if (!lpath(a, p)) { R = -14; break; }
         if (!lfind(p, &o)) { R = -2; break; } if (!o.dir) { R = -20; break; }
+        if (!path_may_search(p) || (o.kind == 2 && !ino_perm(o.ino, 1))) { R = -13; break; }
         scpy(lcwd[T[tcur].owner], p, 128); R = 0; break; }
     case 41: f = fdp((int)a); if (!f) { R = -9; break; } R = fd_new(0); if (R >= 0) { LFd *d2 = &lfd[T[tcur].owner][R]; *d2 = *f; d2->flags &= ~O_CLOEXEC_; fd_ref(d2); } break;
     case 63: case 330: {                                                /* dup2, dup3 */
@@ -469,7 +535,8 @@ static int lin_sys2(struct regs *r, int n, int *ret) {
         uint8_t *s = (uint8_t *)(uintptr_t)a; bzero_(s, 64);
         lput32(s, ticks / 100); lput32(s + 16, mem_total_kb * 1024); lput32(s + 20, mem_total_kb * 512); s[40] = (uint8_t)tasks_alive(); lput32(s + 52, 1); R = 0; break; }
     case 64: R = 1; break;                                              /* getppid: the desktop */
-    case 199: case 200: case 201: case 202: R = 1000; break;            /* getuid32 ... getegid32 */
+    case 199: case 200: R = (int)login_uid; break;                      /* getuid32, geteuid32: the signed-in user */
+    case 201: case 202: R = 1000; break;                                /* getgid32, getegid32 */
     case 57: R = 0; break;                                              /* setpgid */
     case 65: case 66: case 132: case 147: R = T[T[tcur].owner].pid; break;   /* getpgrp, setsid, getpgid, getsid */
     case 158: need_resched = 1; R = 0; break;
