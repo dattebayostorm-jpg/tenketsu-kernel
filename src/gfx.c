@@ -11,9 +11,14 @@
  *   1003 win_close(id)
  *   1004 win_wait(id, ev)               like win_event, but waits (no CPU) until there is one
  *   1005 text(pixels, w<<16|h, x<<16|y, str, font<<24|0xRRGGBB)   draw text with the OS fonts into a pixel buffer
- *   1006 text_width(str, font)
+ *   1006 text_width(str, font)          1007 font_height(font)
+ *   1008 sound(hz, ms)                  a tone on the speakers (HD Audio or PC speaker); hz 0 = silence
+ *   1009 notify(title, text)            a desktop notification
+ *   1010 http_get(url, buf, cap)        download a web page or file (http, https); waits; -> bytes or < 0
+ *   1011 sysinfo(info)                  memory, uptime, CPU, screen size (struct tk_sysinfo in the SDK)
  * Events: 1 key, 2 mouse down, 3 mouse up, 4 mouse drag, 5 window closed by the user.
  * A program's windows close when it exits. At most 4 program windows at once.
+ * One download runs at a time (the desktop performs it); other programs asking meanwhile wait their turn.
  */
 #define NPW 4
 #define PW_EVQ 64
@@ -68,6 +73,7 @@ static const ExtApp EXT_PW[NPW] = {
 static void pw_register(void) { pw_base = napp; ext_register(EXT_PW, NPW); }
 /* desktop loop: open windows programs asked for; release windows whose program is gone */
 static void pw_desktop_tick(void) {
+    sdk_desktop_tick();
     if (pw_base < 0) return;
     for (int n = 0; n < NPW; n++) {
         PWin *p = &PW[n];
@@ -97,6 +103,65 @@ static int pw_event(int id, uint32_t uev, int wait) {
     int *e = p->ev[p->eh % PW_EVQ]; p->eh++;
     int *u = (int *)(uintptr_t)uev; u[0] = e[0]; u[1] = e[1]; u[2] = e[2]; u[3] = e[3];
     return 1;
+}
+/* ---------------------------------------------------------------- sound, notifications, internet, system info */
+static uint32_t snd_stop; static int snd_on;
+static char nt_title[4][48], nt_text[4][96]; static int nt_h, nt_t;
+#define HG_CAP (1024 * 1024)
+static char hg_url[300]; static char *hg_buf; static int hg_state, hg_pid, hg_result;   /* state: 0 idle, 1 asked, 2 done */
+static uint32_t hg_count;
+static void sdk_desktop_tick(void) {
+    if (snd_on && (int32_t)(ticks - snd_stop) >= 0) { beep_off(); snd_on = 0; }
+    while (nt_h != nt_t) { int k = nt_h % 4; notify(nt_title[k], nt_text[k]); nt_h++; }
+    if (hg_state == 1) {                                         /* the desktop does the download (the network stack polls here) */
+        if (!hg_buf) hg_buf = kmalloc(HG_CAP + 1);
+        hg_result = hg_buf ? web_get(hg_url, hg_buf, HG_CAP) : -12;
+        hg_state = 2; hg_count++;
+        wake_blocked();
+    }
+}
+static int sdk_sys(int n, uint32_t a, uint32_t b, uint32_t c) {
+    switch (n) {
+    case 1008:
+        if (!a) { beep_off(); snd_on = 0; return 0; }
+        if (a < 20 || a > 20000) return -22;
+        beep_on(a); snd_on = 1; snd_stop = ticks + (b ? (b + 9) / 10 : 1); return 0;
+    case 1009: {
+        if (nt_t - nt_h >= 4) return -11;
+        int k = nt_t % 4;
+        if (!ustr(a, nt_title[k], 48) || (b && !ustr(b, nt_text[k], 96))) return -14;
+        if (!b) nt_text[k][0] = 0;
+        nt_t++; return 0; }
+    case 1010: {
+        int me = T[T[tcur].owner].pid;
+        if (hg_state == 2 && hg_pid == me) {                     /* our download finished: hand it over */
+            int r = hg_result; hg_state = 0;
+            if (r < 0) return -5;                                /* EIO: no network, bad address or the server failed */
+            if ((uint32_t)r > c) r = (int)c;
+            if (!uok(b, (uint32_t)r + 1)) return -14;
+            kmemcpy((void *)(uintptr_t)b, hg_buf, (uint32_t)r); ((char *)(uintptr_t)b)[r] = 0;
+            return r; }
+        if (hg_state == 2) {                                     /* someone else's result nobody collected: drop if that program is gone */
+            int alive = 0; for (int i = 1; i < NTASK; i++) if (T[i].owner == i && T[i].pid == hg_pid && T[i].state != T_FREE && T[i].state != T_ZOMBIE) alive = 1;
+            if (!alive) hg_state = 0;
+        }
+        if (hg_state == 0) {
+            if (!c) return -22;
+            if (!ustr(a, hg_url, 300)) return -14;
+            hg_pid = me; hg_state = 1;
+        }
+        if (sig_interrupt()) return -4;
+        return lblock(); }
+    case 1011: {
+        if (!uok(a, 96)) return -14;
+        uint32_t *w = (uint32_t *)(uintptr_t)a; bzero_((uint8_t *)w, 96);
+        int cpus = 1;
+        w[0] = mem_total_kb; w[1] = (pmm_total - pmm_used) * 4; w[2] = ticks / 100; w[3] = (uint32_t)cpus;
+        w[4] = (uint32_t)FW; w[5] = (uint32_t)FH; w[6] = (uint32_t)tasks_alive(); w[7] = 1;
+        scpy((char *)(w + 8), cpu_name, 48);                    /* 48 bytes: the CPU's own name */
+        return 0; }
+    }
+    return LNONE;
 }
 static const Font *pw_font(int f) { return f == 0 ? &F_SM : f == 1 ? &F_UI : f == 2 ? &F_UIB : f == 3 ? &F_MID : &F_TITLE; }
 static int gfx_sys(int n, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e) {
@@ -141,5 +206,5 @@ static int gfx_sys(int n, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32
     case 1006: { char s[256]; if (!ustr(a, s, 256)) return -14; return ftw(s, pw_font((int)b)); }
     case 1007: return (int)(pw_font((int)a)->h);                  /* font height */
     }
-    return LNONE;
+    return sdk_sys(n, a, b, c);
 }

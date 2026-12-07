@@ -36,8 +36,13 @@ time.sleep(4)
 QC = {" ": "spc", "\n": "ret", "-": "minus", "/": "slash", ".": "dot"}
 def key(k, down): cmd("input-send-event", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}}])
 def tap(k): key(k, True); time.sleep(0.05); key(k, False); time.sleep(0.08)
+SHIFT = {"&": "7", ":": "semicolon", "?": "slash", "_": "minus", "|": "backslash", ">": "dot"}
+def combo(mod, k): key(mod, True); time.sleep(0.04); tap(k); key(mod, False); time.sleep(0.08)
 def typ(t):
-    for ch in t: tap(QC.get(ch, ch))
+    for ch in t:
+        if ch in SHIFT: combo("shift", SHIFT[ch])
+        elif ch == "=": tap("equal")
+        else: tap(QC.get(ch, ch))
 def shot(n): cmd("screendump", filename="/tmp/" + n + ".ppm"); time.sleep(0.6); subprocess.run(["convert", "/tmp/" + n + ".ppm", "shots/" + n + ".png"])
 def wait_for(text, secs):
     for _ in range(int(secs * 10)):
@@ -55,14 +60,35 @@ typ("/usb/files\n"); wait_for("SDK FILES", 10); time.sleep(1)
 typ("/usb/threads\n"); wait_for("SDK THREADS", 20); time.sleep(1)
 shot("96-sdk-programs")
 # SDK 0.2: a program opens a real desktop window, animates it, and gets a key press from the window
-typ("/usb/balls &
-"); wait_for("SDK GFX OK", 25); time.sleep(1.5)
+typ("/usb/balls &\n"); wait_for("SDK GFX OK", 25); time.sleep(1.5)
 shot("96b-sdk-window")
 tap("q"); wait_for("SDK GFX BYE", 10); time.sleep(1)
-typ("/usb/sketch &
-"); time.sleep(3)
+typ("/usb/sketch &\n"); time.sleep(3)
 shot("96c-sdk-sketch")
 tap("s"); wait_for("SDK SKETCH SAVED", 10); time.sleep(1)
+combo("alt", "f4"); time.sleep(1.5)                                  # close the sketch window -> the program gets TK_EV_CLOSE
+# SDK 1.0: every example
+typ("clear\n"); time.sleep(0.5)
+typ("/usb/selftest\n"); wait_for("SDK SELFTEST", 60); time.sleep(1)
+shot("96d-sdk-selftest")
+typ("clear\n"); time.sleep(0.5)
+typ("/usb/procs\n"); wait_for("SDK PROCS OK", 30); time.sleep(1)
+shot("96e-sdk-procs")
+typ("/usb/uidemo &\n"); wait_for("SDK UIDEMO OK", 20); time.sleep(1.5)
+shot("96f-sdk-uidemo")
+combo("alt", "f4"); time.sleep(1.5)
+typ("/usb/imageview &\n"); wait_for("SDK IMAGE OK", 20); time.sleep(1.5)
+shot("96g-sdk-imageview")
+combo("alt", "f4"); time.sleep(1.5)
+typ("/usb/sysmon &\n"); wait_for("SDK SYSMON OK", 20); time.sleep(1)
+shot("96h-sdk-sysmon")
+combo("alt", "f4"); time.sleep(1.5)
+typ("/usb/piano &\n"); time.sleep(2.5)
+shot("96i-sdk-piano")
+combo("alt", "f4"); time.sleep(1.5)
+typ("clear\n"); time.sleep(0.5)
+typ("/usb/fetch http://example.com\n"); wait_for("SDK FETCH", 60); time.sleep(1)
+shot("96j-sdk-fetch")
 typ("clear\n"); time.sleep(0.5)
 typ("/usb/bench.exe\n"); time.sleep(8)
 shot("97-exe-from-usb")
@@ -72,11 +98,17 @@ shot("98-program-files")
 q.terminate(); time.sleep(2)
 L = log()
 keep = [l for l in L.splitlines() if l.startswith(("  [", "  argv", "  sqrt", "  notes", "  /usb", "  time()", "  4 threads", "GLIBC", "Hello from", "SDK", "  wrote", "  read back",
-        "  argument", "run:", "SDK GFX", "SDK SKETCH", "linux: unknown", "user program crashed", "task:"))]
+        "  argument", "run:", "SDK GFX", "SDK SKETCH", "SDK ", "  PASS", "  FAIL", "  now:", "  system:", "child ", "worker", "the worker", "got ", "page title", "linux: unknown", "user program crashed", "task:"))]
 print("\n".join(keep))
 glibc = "GLIBC TEST PASSED" in L
 print("glibc C program passed every check:", glibc)
 print("SDK 0.2 window program (frames + key event):", "SDK GFX OK" in L and "SDK GFX KEY q" in L)
+import re
+m = re.search(r"SDK SELFTEST (PASSED|FAILED) (\d+)/(\d+)", L)
+print("SDK 1.0 selftest:", m.group(0) if m else "did not finish")
+for name, mark in (("procs (fork/exec/pipe/signal)", "SDK PROCS OK"), ("uidemo window", "SDK UIDEMO OK"), ("imageview (BMP save+load)", "SDK IMAGE OK"),
+                   ("sysmon (system info)", "SDK SYSMON OK"), ("fetch (internet)", "SDK FETCH OK")):
+    print("SDK 1.0", name + ":", mark in L)
 print("SDK 0.2 sketch saved a file:", "SDK SKETCH SAVED" in L)
 print("Tenketsu SDK programs OK:", all(x in L for x in ("SDK HELLO OK", "SDK FILES OK", "SDK THREADS OK")))
 exe_started = "run: started /usb/bench.exe" in L
