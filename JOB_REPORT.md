@@ -1,0 +1,57 @@
+# Job 7 — dynamic linking
+
+## What was built
+
+`lin_build` in `src/linux.c` now runs dynamically linked i386 ELF programs, not only static ones.
+
+- If the program has `PT_INTERP` (the tests use `/lib/ld-linux.so.2`), that interpreter is loaded from Tenketsu's disk, or from `/usb` when the same path is missing on the disk. It is mapped at `0x18000000`, below the lazy mmap window (`0x20000000`–`0x3E000000`). The CPU starts at the interpreter's entry.
+- The auxiliary vector describes the program: `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, and `AT_ENTRY` are the program's, with the load bias added. `AT_BASE` (7) is the interpreter's base (`0` when there is no interpreter).
+- An `ET_DYN` program whose link address sits below the user window is placed at `0x08048000`, rounded up to its `PT_LOAD` alignment. `ET_EXEC` and an `ET_DYN` that is already inside the window keep bias 0, so static BusyBox is unchanged.
+- For a dynamic exec only, the kernel adds `LD_LIBRARY_PATH=/lib:/lib/i386-linux-gnu:/usr/lib:/usr/lib/i386-linux-gnu` when the caller did not already pass one. Static programs do not get that variable.
+- `l_mmap` already copied a file into a private mapping. `MAP_FIXED` now replaces an earlier reservation, including a file map at a byte offset. `munmap` drops the page-table entries for the range. `mprotect` stays a no-op (pages remain writable).
+- `pread64` reads at the low 32 bits of the offset (`esi`) and returns `EOVERFLOW` if the high half (`edi`) is not zero. `openat` keeps `O_CLOEXEC`, and exec closes those fds. `fstat64` already filled the i386 `stat64` layout. `readlink` of `/proc/self/exe` was already implemented.
+- `vfs_std_dirs` creates `/lib`, `/usr`, and `/usr/lib` on a new disk and on an existing disk at mount time.
+- `vm_unmap` clears leaf page-table entries inside the program window. The frames stay on the process list and are freed when the process exits.
+
+CI builds three dynamic programs (`tools/linux/dynhello.c`, `dynmath.c`, `dynthread.c`) with `gcc -m32` and no `-static`. `tools/dyntest.py` copies the libraries `ldd` names onto a FAT disk, BusyBox copies them onto Tenketsu's disk at the same paths, then runs the three programs.
+
+## CI
+
+Green run: **47847523160**, attempt 2, kernel job **146734958361** (25m10s).
+https://github.com/dattebayostorm-jpg/tenketsu-kernel/actions/runs/47847523160
+Commit on `job7-dynlink`: `2d4b446`.
+
+Earlier attempts on this branch:
+
+1. Run **47840827671** (commit `2d05dc6`) compiled and the dynamic test printed `DYNAMIC LINK TEST: 4/4 passed`, then the job was cancelled at the 25-minute workflow limit during "Program files from a USB disk". The limit is now 40 minutes. The dynamic test was not removed and does not use `|| true`.
+2. Run **47847523160** attempt 1 died in the Tools step: `apt-get install` hit its existing `timeout 600` (exit 124) while the package mirror was slow. Same commit was rerun; attempt 2 installed the tools and finished green.
+
+## Test results (run 47847523160, attempt 2)
+
+Dynamic linking step, required (a failure fails the job):
+
+- `PASS copy libs`
+- `PASS dynhello` — serial `DYN-HELLO-OK`
+- `PASS dynmath` — serial `DYN-MATH-OK`
+- `PASS dynthread` — serial `DYN-THREAD-OK`
+- `DYNAMIC LINK TEST: 4/4 passed`
+- Serial, three times: `linux: interpreter /lib/ld-linux.so.2 base 402653184` (`0x18000000`)
+
+On this runner, `ldd` listed `libc.so.6` and `/lib/ld-linux.so.2` for all three programs. Current glibc provides libm and libpthread from `libc.so.6`, so those two libraries were not separate files. `sqrt` and `pthread_create` still ran, which is what the two markers check.
+
+The rest of the workflow completed, including Build, BusyBox, the desktop video, USB, NVMe, Ethernet, audio, SATA, the microphone, program files, and Tenketsu Boot. Publish was skipped by the workflow (it only publishes from the main branch).
+
+Unix processes: `BUSYBOX UNIX TEST: 13/14 passed`, `FAIL Ctrl+C`. That step already ignores its exit code. It is the Job 2 failure and was already failing before this work. The env check in that suite still passed, so static BusyBox did not pick up `LD_LIBRARY_PATH`.
+
+Build succeeded. The new `/*` inside the `lin_build` comment was removed; this run does not show `-Wcomment`. The unused-variable warnings (`lin_brk`, `lin_brk0`, and others outside this job) were already in the tree.
+
+## Unfinished
+
+- `mprotect` does not change page permissions. Mappings stay writable.
+- `munmap` forgets the addresses but does not return the frames until the process exits. A later touch inside the lazy mmap window can fault in a fresh zero page.
+- `openat` handles an absolute path and `AT_FDCWD`. A path relative to some other directory fd is not implemented. glibc 2.39/2.41 `ld.so` opens libraries by full path, which is what the test uses.
+- The loader does not follow symlinks. The test copies the real library bytes onto the `PT_INTERP` path.
+- There is no vDSO and no `AT_SYSINFO`. glibc falls back to `int 0x80`.
+- `pread64` rejects an offset at or above 4GB.
+- The kernel injects `LD_LIBRARY_PATH` for dynamic programs. ld.so's own built-in directories are also created (`/lib`, `/usr/lib`).
+- Job 2 Ctrl+C is still 13/14. Job 8 (tpkg) was not part of this job.
