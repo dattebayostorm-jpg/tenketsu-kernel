@@ -59,7 +59,8 @@ static uint32_t kheap_free_bytes(void) { uint32_t f = 0; for (KBlk *b = kh_first
 #define PMM_HI 0xFFFFF000u                      /* everything above the kernel heap, up to 4 GB */
 #define PMM_FRAMES ((PMM_HI - PMM_LO) / 4096)
 static uint8_t pmm_map[PMM_FRAMES / 8];
-static uint32_t pmm_used, pmm_total;
+static uint8_t pmm_ref[PMM_FRAMES];          /* how many address spaces use this frame (0 = free). Page tables stay at 1. */
+static uint32_t pmm_used, pmm_total, pmm_shared_now;   /* pmm_shared_now: frames whose count is above 1 right now */
 /* ---------------------------------------------------------------- firmware memory map
  * GRUB and Tenketsu Boot both hand over the multiboot memory map: which RAM is free, and which the firmware keeps
  * (ACPI tables, UEFI runtime code, device memory). On a VM all low RAM is free, but on real laptops the firmware
@@ -147,20 +148,41 @@ static int mm_cmd(char *line) {
     puts(mm_kernel_ok ? "  the kernel sits in free RAM - good" : "  WARNING: the kernel overlaps memory the firmware reserved"); putc(10);
     return 1;
 }
-static uint32_t pmm_alloc(void) {                   /* returns a zeroed 4 KB physical frame, or 0 */
+static uint32_t pmm_alloc(void) {                   /* returns a zeroed 4 KB physical frame, or 0. The caller owns the one reference. */
     for (uint32_t i = 0; i < PMM_FRAMES / 8; i++) {
         if (pmm_map[i] == 0xFF) continue;
         for (int k = 0; k < 8; k++) if (!(pmm_map[i] & (1 << k))) {
-            pmm_map[i] |= (uint8_t)(1 << k); pmm_used++;
-            uint32_t a = PMM_LO + (i * 8 + (uint32_t)k) * 4096; kh_zero((void *)((uint64_t)a + 0xFFFF800000000000ull), 4096); return a;
+            uint32_t fi = i * 8 + (uint32_t)k;
+            pmm_map[i] |= (uint8_t)(1 << k); pmm_used++; pmm_ref[fi] = 1;
+            uint32_t a = PMM_LO + fi * 4096; kh_zero((void *)((uint64_t)a + 0xFFFF800000000000ull), 4096); return a;
         }
     }
     return 0;
 }
+/* one more address space is using this frame (copy-on-write fork). 0 if it cannot be shared. */
+static int pmm_share(uint32_t a) {
+    if (a < PMM_LO || a >= PMM_HI || (a & 0xFFF)) return 0;
+    uint32_t i = (a - PMM_LO) / 4096;
+    if (!pmm_ref[i] || pmm_ref[i] == 255) return 0;
+    if (pmm_ref[i] == 1) pmm_shared_now++;
+    pmm_ref[i]++;
+    return 1;
+}
+static int pmm_refs(uint32_t a) {
+    if (a < PMM_LO || a >= PMM_HI || (a & 0xFFF)) return 0;
+    return (int)pmm_ref[(a - PMM_LO) / 4096];
+}
+/* drop one reference. The frame goes back to the free list only when nothing points at it. */
 static void pmm_free(uint32_t a) {
     if (a < PMM_LO || a >= PMM_HI || (a & 0xFFF)) return;
     uint32_t i = (a - PMM_LO) / 4096;
-    if (pmm_map[i / 8] & (1 << (i % 8))) { pmm_map[i / 8] &= (uint8_t)~(1 << (i % 8)); pmm_used--; }
+    if (pmm_ref[i] > 1) {
+        pmm_ref[i]--;
+        if (pmm_ref[i] == 1) pmm_shared_now--;
+        return;
+    }
+    pmm_ref[i] = 0;
+    if (pmm_map[i / 8] & (1 << (i % 8))) { pmm_map[i / 8] &= (uint8_t)~(1 << (i % 8)); if (pmm_used) pmm_used--; }
 }
 /* boot-time self-test: allocate, free, reuse - logged to the serial port */
 static int mm_selftest(void) {

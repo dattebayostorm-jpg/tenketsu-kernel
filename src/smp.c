@@ -19,6 +19,7 @@ static void la_w(int reg, uint32_t v) { lapic[reg / 4] = v; (void)lapic[0x20 / 4
 static void la_wait_icr(void) { for (uint32_t t0 = ticks; (la_r(0x300) & (1u << 12)) && ticks - t0 < 10;) __asm__ volatile("pause"); }
 /* each woken core arrives here, in 64-bit mode, interrupts off */
 static void ap_main(void) {
+    vm_wp();                                                          /* same write-protect rule as the boot core */
     int id = (int)(lapic[0x20 / 4] >> 24);
     int n = __atomic_add_fetch(&smp_online, 1, __ATOMIC_SEQ_CST);
     if (n - 1 < 64) smp_ids[n - 1] = id;

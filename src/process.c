@@ -1,6 +1,6 @@
 /*
  * Unix processes - written from scratch (7 Dec 2026).
- *   fork / vfork / clone without CLONE_VM : the child gets its own copy of the program's memory
+ *   fork / vfork / clone without CLONE_VM : the child shares the program's pages read-only (copy-on-write)
  *   execve                                 : replace the program with a file from Tenketsu's disk or the USB stick
  *   wait4 / waitpid                        : a parent collects its children's exit codes (zombies wait for it)
  *   pipe / pipe2                           : 4 KB kernel buffers between programs (EOF when every writer closed)
@@ -11,7 +11,8 @@
  * Enough for BusyBox: its shell (ash) runs pipelines, redirections, background jobs and its 300+ commands.
  * Blocking calls (read on an empty pipe, wait4, sigsuspend) sleep a tick and run again (LBLOCK), or end with
  * EINTR when a signal is waiting - so a busy machine never gets stuck in the kernel.
- * Not yet: copy-on-write (fork copies every page now), job control (Ctrl+Z), poll/select on pipes, sockets.
+ * Copy-on-write: fork shares pages until a write, which copies that page. Not yet: job control (Ctrl+Z),
+ * poll/select on pipes, sockets.
  */
 static int gfx_sys(int n, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e);   /* gfx.c: windows for programs */
 static char lpexe[NTASK][128];                       /* each program's own file (for /proc/self/exe) */
@@ -26,9 +27,11 @@ static void lin_set_exe(int ti, const char *path) { scpy(lpexe[ti], path, 128); 
 static void proc_init_slot(int ti) {
     for (int s = 0; s < 65; s++) { lsa[ti][s].handler = 0; lsa[ti][s].flags = 0; lsa[ti][s].restorer = 0; lsa[ti][s].mask = 0; }
 }
-/* write into another program's memory (a forked child) without switching to its address space */
+/* writable pointer into another program's memory, without switching to its address space.
+   A shared page is copied first, so the write does not change the other process. */
 static uint8_t *vm_kptr(VSpace *s, uint32_t va) {
     if (va < VM_WIN_LO || va >= VM_WIN_HI) return 0;
+    if (!vm_break_cow(s, va)) return 0;
     uint64_t *P2 = P2V(s->pd); uint32_t di = va >> 21;
     if (!(P2[di] & 1)) return 0;
     uint64_t *P1 = P2V(P2[di] & ~0xFFFull); uint64_t e = P1[(va >> 12) & 511];
@@ -331,31 +334,13 @@ static int l_kill(int pid, int s, int thread) {
 }
 
 /* ---------------------------------------------------------------- fork / exec / wait */
-static int vm_copy_from(VSpace *src) {               /* vsp = the new space (already made by vm_new) */
-    uint64_t *SP2 = P2V(src->pd);
-    for (uint32_t di = VM_WIN_LO >> 21; di < VM_WIN_HI >> 21; di++) {
-        if (!(SP2[di] & 1)) continue;
-        uint64_t *SP1 = P2V(SP2[di] & ~0xFFFull);
-        for (uint32_t ti = 0; ti < 512; ti++) {
-            if (!(SP1[ti] & 1)) continue;
-            uint32_t va = (di << 21) | (ti << 12);
-            if (!vm_map(va)) return 0;
-            uint8_t *dst = vm_kptr(vsp, va);
-            if (!dst) return 0;
-            const uint64_t *s8 = (const uint64_t *)P2V(SP1[ti] & ~0xFFFull); uint64_t *d8 = (uint64_t *)dst;
-            for (int k = 0; k < 512; k++) d8[k] = s8[k];
-        }
-    }
-    for (int i = 0; i < src->nlazy; i++) { vsp->lazy_lo[i] = src->lazy_lo[i]; vsp->lazy_hi[i] = src->lazy_hi[i]; }
-    vsp->nlazy = src->nlazy; vsp->active = 1;
-    return 1;
-}
 static int proc_fork(struct regs *r, uint32_t flags, uint32_t ctid) {
     int p = T[tcur].owner;
     int c = task_alloc(); if (c < 0) return -11;     /* EAGAIN: no free slot */
     VSpace *keep = vsp;
     vsp = &vspaces[c];
-    if (!vm_new() || !vm_copy_from(&vspaces[p])) { vm_free(vsp); vsp = keep; return -12; }
+    uint32_t shared_before = vm_cow_shared;
+    if (!vm_new() || !vm_share_from(&vspaces[p])) { vm_free(vsp); vsp = keep; return -12; }
     vsp = keep;
     T[c].kstack = kmalloc(65536);
     if (!T[c].kstack) { vm_free(&vspaces[c]); return -12; }
@@ -378,6 +363,7 @@ static int proc_fork(struct regs *r, uint32_t flags, uint32_t ctid) {
     if (flags & 0x01000000) { uint8_t *q = vm_kptr(&vspaces[c], ctid); if (q && ((ctid & 0xFFF) <= 0xFFC)) *(uint32_t *)q = (uint32_t)T[c].pid; }   /* CLONE_CHILD_SETTID */
     T[c].state = T_READY;
     forks++;
+    dbgn("fork: pages shared ", vm_cow_shared - shared_before);
     return T[c].pid;
 }
 static char ex_buf[16384];
@@ -476,7 +462,7 @@ static int proc_sys(struct regs *r, int n) {
     uint32_t a = (uint32_t)r->rbx, b = (uint32_t)r->rcx, c = (uint32_t)r->rdx, d = (uint32_t)r->rsi, e = (uint32_t)r->rdi;
     int o = T[tcur].owner;
     switch (n) {
-    case 2: case 190: return proc_fork(r, 0, 0);                         /* fork, vfork (a full copy either way) */
+    case 2: case 190: return proc_fork(r, 0, 0);                         /* fork, vfork (copy-on-write either way) */
     case 120:                                                            /* clone without CLONE_VM = fork (glibc's fork) */
         if (a & 0x100) return LNONE;                                     /* threads: linuxfs.c */
         { int pid = proc_fork(r, a, e);

@@ -290,7 +290,7 @@ static int tcur, need_resched;                   /* multitasking (sched.c) */
 static struct regs *sched_switch(struct regs *r);
 static void sched_tick(void);
 static int slice_over(void);
-static int vm_fault(void);
+static int vm_fault(uint64_t err);
 static void ser_hex(const char *label, uint64_t v) {     /* crash details to the serial port (COM1), for debugging */
     for (const char *p = label; *p; p++) { while (!(inb(0x3F8 + 5) & 0x20)) ; outb(0x3F8, (uint8_t)*p); }
     for (int i = 60; i >= 0; i -= 4) { while (!(inb(0x3F8 + 5) & 0x20)) ; outb(0x3F8, (uint8_t)"0123456789ABCDEF"[(v >> i) & 15]); }
@@ -300,7 +300,7 @@ static void ser_hex(const char *label, uint64_t v) {     /* crash details to the
 struct regs *isr_handler(struct regs *r) {        /* returns the register frame to resume (maybe another task's) */
     if (r->int_no == 128) syscall_handler(r);
     else if (r->int_no == 129) need_resched = 1;                   /* the desktop hands the CPU to programs */
-    else if (r->int_no == 14 && vm_fault()) { }                    /* demand paging: first touch of heap/stack */
+    else if (r->int_no == 14 && vm_fault(r->err)) { }              /* not present: first touch of heap/stack; write (error bit 1): copy-on-write */
     else if (r->int_no < 32 && (r->cs & 3) == 3) user_crash(r);   /* a program crashed: stop just that program */
     else if (r->int_no < 32) {
         ser_hex("PANIC int=", r->int_no); ser_hex("PANIC rip=", r->rip); ser_hex("PANIC rsp=", r->rsp); ser_hex("PANIC err=", r->err);
@@ -312,7 +312,8 @@ struct regs *isr_handler(struct regs *r) {        /* returns the register frame 
         if (r->int_no >= 40) outb(0xA0, 0x20);
         outb(0x20, 0x20);                    /* tell the PIC we're done */
     }
-    if (need_resched) { need_resched = 0; return sched_switch(r); }
+    /* a write fault inside a system call is a nested interrupt: finish it, do not switch tasks mid-call */
+    if (need_resched && !(r->int_no == 14 && (r->cs & 3) == 0)) { need_resched = 0; return sched_switch(r); }
     return r;
 }
 
