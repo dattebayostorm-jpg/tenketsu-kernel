@@ -55,7 +55,8 @@ Done on `job5-users`: up to 16 users in `.users` (name, id, admin flag, salt, SH
 The first account stays id 1000 and admin, so getuid/geteuid stay 1000 until `su`. Each user gets `/home/<name>`.
 Inode uid/mode live in the old pad bytes (0 means admin, 0644/0755). open/unlink/mkdir/rename return -13 when
 the login may not do it. Settings has a Users page to add and remove people. `adduser [-a] NAME [PASSWORD]`,
-`passwd`, `su NAME [PASSWORD]`, `users`.
+`passwd`, `su NAME [PASSWORD]`, `users`. CI run 47834555836: build green, SDK selftest 24/24, BusyBox 13/14
+(Ctrl+C was already the missing one).
 
 ## Job 6 - Installer to disk (safe)
 A terminal command `install-tenketsu` + an Installer app: copies Tenketsu Boot (BOOTX64.EFI) and the kernel to a
