@@ -231,14 +231,27 @@ static void dhcp_recv(const uint8_t *d, int len) {
     if (type == 2 && dhcp_state == 1) { dhcp_offer = yi; dhcp_server = sid; dhcp_state = 2; }
     else if (type == 5 && dhcp_state == 2) { myip = yi; if (router) gwip = router; if (dns) dnsip = dns; if (mask) netmask = mask; dhcp_state = 3; }
 }
+/* a DNS name is labels, or a pointer, or labels that end in a pointer. Stop after the name. */
+static int dns_skip_name(const uint8_t *d, int len, int o) {
+    int hops = 0;
+    while (o < len && hops < 16) {
+        if (!d[o]) return o + 1;
+        if ((d[o] & 0xC0) == 0xC0) return (o + 2 <= len) ? o + 2 : len;
+        int n = d[o]; if (o + 1 + n > len) return len;
+        o += 1 + n; hops++;
+    }
+    return o;
+}
 static void dns_recv(const uint8_t *d, int len) {
     if (len < 12 || get16(d) != dns_id) return;
     int qd = (int)get16(d + 4), an = (int)get16(d + 6), o = 12;
-    for (int q = 0; q < qd; q++) { while (o < len && d[o]) { if ((d[o] & 0xC0) == 0xC0) { o++; break; } o += d[o] + 1; } o += 5; }
+    for (int q = 0; q < qd; q++) { o = dns_skip_name(d, len, o); o += 4; }   /* type + class follow the name */
     for (int a = 0; a < an && o + 10 < len; a++) {
-        if ((d[o] & 0xC0) == 0xC0) o += 2; else { while (o < len && d[o]) o += d[o] + 1; o++; }
+        o = dns_skip_name(d, len, o);
+        if (o + 10 > len) break;
         int type = (int)get16(d + o), rl = (int)get16(d + o + 8); o += 10;
-        if (type == 1 && rl == 4) { dns_ans = get32(d + o); dns_done = 1; return; }
+        if (o + rl > len) break;
+        if (type == 1 && rl == 4) { dns_ans = get32(d + o); dns_done = 1; return; }   /* skip a CNAME and take the address */
         o += rl;
     }
     dns_done = -1;
@@ -795,7 +808,9 @@ static void sock_tick(void) {
     }
     if (sock_note) { sock_note = 0; wake_blocked(); }
 }
-/* small files glibc and BusyBox read before they open a socket (/etc/hosts holds example.com) */
+/* small files glibc and BusyBox read before they open a socket.
+   A static BusyBox only resolves names listed in /etc/hosts (nsswitch is "files"), so the names it
+   will fetch — example.com, and the Debian mirror — are looked up here and written into that file. */
 static char etc_cache[8][480];
 static int etc_len[8], etc_ok[8];
 static int etc_text(int id, char *buf, int cap) {
@@ -805,9 +820,14 @@ static int etc_text(int id, char *buf, int cap) {
         if (id == 1) {
             if (!net_up) net_init();
             scpy(t, "127.0.0.1 localhost\n", 480);
-            uint32_t ip = net_up ? dns_resolve("example.com") : 0;
-            if (ip) { char b[24]; ip_str(ip, b); scat(t, b); scat(t, " example.com\n"); dbg("sock: example.com is "); dbg(b); dbg("\n"); }
-            else dbg("sock: example.com lookup failed\n");
+            static const char *need[] = { "example.com", "deb.debian.org" };
+            for (int i = 0; i < 2; i++) {
+                uint32_t ip = net_up ? dns_resolve(need[i]) : 0;
+                if (ip) {
+                    char b[24]; ip_str(ip, b); scat(t, b); scat(t, " "); scat(t, need[i]); scat(t, "\n");
+                    dbg("sock: "); dbg(need[i]); dbg(" is "); dbg(b); dbg("\n");
+                } else { dbg("sock: "); dbg(need[i]); dbg(" lookup failed\n"); }
+            }
         } else if (id == 2) {
             if (!net_up) net_init();
             uint32_t ip = dnsip ? dnsip : 0x0A000203u; char b[24]; ip_str(ip, b);
