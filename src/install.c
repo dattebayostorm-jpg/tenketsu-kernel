@@ -262,16 +262,24 @@ static void put_ent(uint8_t *e, const char *n11, int attr, uint32_t clus, uint32
     wr16(e + 20, (clus >> 16) & 0xFFFF); wr16(e + 26, clus & 0xFFFF); wr32(e + 28, size);
 }
 static int fat_geom(uint32_t sectors, uint32_t *spc, uint32_t *rsv, uint32_t *fatsz, uint32_t *nclus) {
+    /* OVMF refuses a FAT32 volume with fewer than 65525 clusters (it calls the volume
+       corrupt and then reports that BOOTX64.EFI was not found). A 36 MB partition with
+       4 KB clusters only has about 9000, so the cluster size has to stay small enough. */
     *rsv = 32;
-    *spc = (sectors / 2048 >= 32) ? 8 : 1;
-    uint32_t fz = 1;
-    for (int i = 0; i < 16; i++) {
-        if (*rsv + 2 * fz >= sectors) return 0;
-        uint32_t data = sectors - *rsv - 2 * fz;
-        uint32_t nc = data / *spc;
-        uint32_t need = ((nc + 2) * 4 + 511) / 512; if (need < 1) need = 1;
-        if (need <= fz) { *fatsz = fz; *nclus = nc; return nc > 32; }
-        fz = need;
+    static const uint32_t tryc[7] = { 64, 32, 16, 8, 4, 2, 1 };
+    for (int s = 0; s < 7; s++) {
+        uint32_t sp = tryc[s], fz = 1;
+        for (int i = 0; i < 16; i++) {
+            if (*rsv + 2 * fz >= sectors) break;
+            uint32_t data = sectors - *rsv - 2 * fz;
+            uint32_t nc = data / sp;
+            uint32_t need = ((nc + 2) * 4 + 511) / 512; if (need < 1) need = 1;
+            if (need <= fz) {
+                if (nc >= 65525) { *spc = sp; *fatsz = fz; *nclus = nc; return 1; }
+                break;
+            }
+            fz = need;
+        }
     }
     return 0;
 }
@@ -279,14 +287,17 @@ static void fat_chain(uint32_t *fat, uint32_t start, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) fat[start + i] = (i + 1 < n) ? start + i + 1 : 0x0FFFFFFFu;
 }
 static int stream_clusters(uint32_t lba0, uint32_t spc, uint32_t first, uint32_t src, uint32_t size) {
-    uint32_t csz = spc * 512; uint8_t *buf = kmalloc(csz); if (!buf) return 0;
-    uint32_t off = 0, cl = first, mark = 0;
+    /* The file's clusters sit one after another, so copy 32 sectors at a time.
+       A legal small FAT32 volume uses 512-byte clusters; one trip per cluster would be very slow. */
+    uint8_t *buf = kmalloc(32 * 512); if (!buf) return 0;
+    uint32_t off = 0, sec = 0, mark = 0, base = lba0 + (first - 2) * spc;
     while (off < size) {
-        uint32_t n = size - off; if (n > csz) n = csz;
-        for (uint32_t i = 0; i < csz; i++) buf[i] = 0;
+        uint32_t n = size - off; if (n > 32u * 512) n = 32u * 512;
+        uint32_t ns = (n + 511) / 512;
+        for (uint32_t i = 0; i < ns * 512; i++) buf[i] = 0;
         if (boot_read(src, size, off, buf, n) != (int)n) { kfree(buf); return 0; }
-        if (!id_rw(lba0 + (cl - 2) * spc, buf, (int)spc, 1)) { kfree(buf); return 0; }
-        off += n; cl++;
+        if (!id_rw(base + sec, buf, (int)ns, 1)) { kfree(buf); return 0; }
+        off += n; sec += ns;
         if ((off >> 23) != mark) { mark = off >> 23; ilogn("copied MB ", off / 1048576); }
     }
     kfree(buf); return 1;
@@ -416,7 +427,7 @@ static int install_blank2(void) {
     d->sectors = sectors;
     uint64_t need = (uint64_t)src_boot_n + src_kern_n + 8u * 1024 * 1024;
     uint32_t esp_n = (uint32_t)((need + 511) / 512);
-    if (esp_n < 32u * 2048) esp_n = 32u * 2048;
+    if (esp_n < 33u * 2048) esp_n = 33u * 2048;   /* 33 MB is the smallest FAT32 OVMF will mount */
     esp_n = (esp_n + 2047u) & ~2047u;
     uint32_t esp = 2048;
     uint32_t data = (esp + esp_n + 2047u) & ~2047u;
