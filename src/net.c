@@ -441,7 +441,7 @@ static void wake_blocked(void);
 #define NSOCK 8
 #define SOCKRX 8192
 #define UDPN 4
-#define UDPSZ 512
+#define UDPSZ 1232                                       /* glibc's usual EDNS size; a DNS answer has to fit in one datagram */
 enum { SK_STREAM = 1, SK_DGRAM = 2 };
 enum { SS_NONE, SS_SYN, SS_CONN, SS_LISTEN, SS_FAIL };
 typedef struct {
@@ -469,6 +469,7 @@ static Sock *sock_p(int id) { if (id < 0 || id >= NSOCK || !socks[id].used) retu
 static int sock_eph(void) {
     for (int t = 0; t < 800; t++) {
         int p = sock_eph_next++; if (sock_eph_next > 39000) sock_eph_next = 20000;
+        if (p == 53 || p == 68 || p == 5353 || p == 53000) continue;   /* DNS, DHCP, mDNS, and the kernel resolver's own port */
         int busy = (p == t_lport);
         for (int i = 0; i < NSOCK && !busy; i++) if (socks[i].used && socks[i].lport == p) busy = 1;
         if (!busy) return p;
@@ -505,6 +506,7 @@ static int sock_udp_send(uint32_t dst, int sport, int dport, const uint8_t *data
     uint8_t ph[12]; put32(ph, myip); put32(ph + 4, dst); ph[8] = 0; ph[9] = 17; put16(ph + 10, (uint32_t)(8 + len));
     uint16_t c = csum_fin(csum_add(csum_add(0, ph, 12), u, 8 + len)); if (!c) c = 0xFFFF;
     put16(u + 6, c);
+    if (dport == 53 || sport == 53) dbgn("sock: udp dns out, bytes ", (uint32_t)len);
     return ip_send(dst, 17, u, 8 + len);
 }
 static int sock_prepare(void) {
@@ -581,6 +583,7 @@ static void sock_udp_input(uint32_t src, int sport, int dport, const uint8_t *da
         Sock *s = &socks[i];
         if (!s->used || s->type != SK_DGRAM || s->lport != dport) continue;
         if (s->rport && (s->rip != src || s->rport != sport)) continue;   /* connected UDP: only that peer */
+        if (sport == 53) dbgn("sock: udp dns in, bytes ", (uint32_t)len);
         sock_uq_push(s, src, sport, data, len); return;
     }
 }
@@ -808,34 +811,28 @@ static void sock_tick(void) {
     }
     if (sock_note) { sock_note = 0; wake_blocked(); }
 }
-/* small files glibc and BusyBox read before they open a socket.
-   A static BusyBox only resolves names listed in /etc/hosts (nsswitch is "files"), so the names it
-   will fetch — example.com, and the Debian mirror — are looked up here and written into that file. */
+/* small files glibc and BusyBox read before they look a name up.
+   /etc/hosts is only localhost. Every other name goes to the nameserver DHCP provided,
+   over UDP port 53 (glibc getaddrinfo and BusyBox nslookup both do that themselves). */
 static char etc_cache[8][480];
 static int etc_len[8], etc_ok[8];
 static int etc_text(int id, char *buf, int cap) {
-    if (id < 1 || id > 6 || cap < 2) { if (cap > 0) buf[0] = 0; return 0; }
+    if (id < 1 || id > 7 || cap < 2) { if (cap > 0) buf[0] = 0; return 0; }
     if (!etc_ok[id]) {
         char *t = etc_cache[id]; t[0] = 0;
-        if (id == 1) {
-            if (!net_up) net_init();
-            scpy(t, "127.0.0.1 localhost\n", 480);
-            static const char *need[] = { "example.com", "deb.debian.org" };
-            for (int i = 0; i < 2; i++) {
-                uint32_t ip = net_up ? dns_resolve(need[i]) : 0;
-                if (ip) {
-                    char b[24]; ip_str(ip, b); scat(t, b); scat(t, " "); scat(t, need[i]); scat(t, "\n");
-                    dbg("sock: "); dbg(need[i]); dbg(" is "); dbg(b); dbg("\n");
-                } else { dbg("sock: "); dbg(need[i]); dbg(" lookup failed\n"); }
-            }
-        } else if (id == 2) {
+        if (id == 1) scpy(t, "127.0.0.1 localhost\n", 480);
+        else if (id == 2) {
             if (!net_up) net_init();
             uint32_t ip = dnsip ? dnsip : 0x0A000203u; char b[24]; ip_str(ip, b);
-            scpy(t, "nameserver ", 480); scat(t, b); scat(t, "\n");
-        } else if (id == 3) scpy(t, "passwd: files\ngroup: files\nhosts: files\nnetworks: files\nprotocols: files\nservices: files\n", 480);
+            /* no-aaaa: this stack has no IPv6 route, so getaddrinfo must not return one first.
+               single-request: one query at a time, which is all a small UDP queue needs. */
+            scpy(t, "nameserver ", 480); scat(t, b); scat(t, "\noptions no-aaaa single-request\n");
+            dbg("dns: nameserver "); dbg(b); dbg("\n");
+        } else if (id == 3) scpy(t, "passwd: files\ngroup: files\nhosts: files dns\nnetworks: files\nprotocols: files\nservices: files\n", 480);
         else if (id == 4) scpy(t, "http 80/tcp www\ndomain 53/tcp\ndomain 53/udp\nhttps 443/tcp\n", 480);
         else if (id == 5) scpy(t, "order hosts,bind\nmulti on\n", 480);
-        else scpy(t, "ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\n", 480);
+        else if (id == 6) scpy(t, "ip 0 IP\nicmp 1 ICMP\ntcp 6 TCP\nudp 17 UDP\n", 480);
+        else scpy(t, "precedence ::ffff:0:0/96 100\n", 480);   /* gai.conf: prefer IPv4 when both families come back */
         etc_len[id] = (int)kstrlen(t); etc_ok[id] = 1;
     }
     scpy(buf, etc_cache[id], cap); return etc_len[id];

@@ -9,7 +9,7 @@ iso, pdir, busybox = sys.argv[1], sys.argv[2], sys.argv[3]
 bins = ["dynhello", "dynmath", "dynthread"]
 if not os.path.isfile(busybox):
     print("busybox is missing:", busybox); sys.exit(1)
-for name in bins:
+for name in bins + ["gaidyn"]:
     if not os.path.isfile(os.path.join(pdir, name)):
         print("missing program:", name); sys.exit(1)
 
@@ -33,7 +33,7 @@ def so_paths(binary):
     return paths
 
 wanted = {}
-for name in bins:
+for name in bins + ["gaidyn"]:
     for p in so_paths(os.path.join(pdir, name)):
         real = os.path.realpath(p)
         if os.path.isfile(real):
@@ -59,7 +59,7 @@ def place(local, fat_path):
     if r.returncode != 0:
         print("mcopy failed", local, fat_path, r.stderr); sys.exit(1)
 place(busybox, "/busybox")
-for name in bins: place(os.path.join(pdir, name), "/" + name)
+for name in bins + ["gaidyn"]: place(os.path.join(pdir, name), "/" + name)
 script = ["#!/bin/sh"]
 for parent in sorted(set(os.path.dirname(p) for p in wanted)):
     script.append("mkdir -p " + parent)
@@ -72,10 +72,12 @@ print("--- dynsetup.sh")
 print("\n".join(script))
 place("/tmp/dynsetup.sh", "/dynsetup.sh")
 
+res = {}
+gai_ok = False
 q = subprocess.Popen(["qemu-system-x86_64", "-cdrom", iso, "-drive", "file=/tmp/ddisk.img,format=raw,if=ide,index=0",
     "-drive", "file=/tmp/dfat.img,format=raw,if=ide,index=1", "-boot", "d",
     "-m", "512", "-vga", "std", "-display", "none", "-serial", "file:/tmp/dserial.log", "-rtc", "base=localtime",
-    "-qmp", "unix:/tmp/d.sock,server,nowait"])
+    "-nic", "user,model=rtl8139", "-qmp", "unix:/tmp/d.sock,server,nowait"])
 try:
     for _ in range(100):
         if os.path.exists("/tmp/d.sock"): break
@@ -111,21 +113,23 @@ try:
     tap("ret"); time.sleep(1.5)
     tap("meta_l"); time.sleep(1); typ("terminal"); tap("ret"); time.sleep(1.5)
     typ("/usb/busybox sh /usb/dynsetup.sh\n")
-    res = {}
     res["copy libs"] = wait_for("DYN-LIBS-OK", 180); print(("PASS " if res["copy libs"] else "FAIL ") + "copy libs", flush=True)
     time.sleep(0.8)
     for name, marker, secs in (("dynhello", "DYN-HELLO-OK", 40), ("dynmath", "DYN-MATH-OK", 40), ("dynthread", "DYN-THREAD-OK", 40)):
         typ("/usb/" + name + "\n")
         res[name] = wait_for(marker, secs); print(("PASS " if res[name] else "FAIL ") + name, flush=True)
         time.sleep(0.5)
+    typ("/usb/gaidyn\n")
+    gai_ok = wait_for("GAI-OK", 40); print(("PASS " if gai_ok else "FAIL ") + "getaddrinfo", flush=True)
     q.terminate(); time.sleep(2)
 finally:
     if q.poll() is None: q.terminate()
 L = open("/tmp/dserial.log", errors="ignore").read() if os.path.exists("/tmp/dserial.log") else ""
-keep = [l for l in L.splitlines() if any(x in l for x in ("DYN-", "linux:", "crashed", "interpreter", "error", "ld.so", "unknown system"))]
+keep = [l for l in L.splitlines() if any(x in l for x in ("DYN-", "linux:", "crashed", "interpreter", "error", "ld.so", "unknown system", "GAI", "dns:", "sock:"))]
 print("\n".join(keep[-120:]))
 unknown = sorted(set(l.split("call ")[-1] for l in L.splitlines() if "linux: unknown system call" in l))
 print("system calls the dynamic programs asked for that Tenketsu doesn't have yet:", unknown)
 n = sum(1 for k in res if res[k])
 print("DYNAMIC LINK TEST: %d/%d passed" % (n, len(res)))
-sys.exit(0 if n == len(res) else 1)
+print("dynamic getaddrinfo:", "PASS" if gai_ok else "FAIL")
+sys.exit(0 if n == len(res) and gai_ok else 1)

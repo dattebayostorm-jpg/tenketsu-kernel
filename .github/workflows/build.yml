@@ -27,13 +27,14 @@ jobs:
       - name: BusyBox (real Linux shell + 300 commands, built from source as a static i386 program)
         run: bash tools/busybox.sh || true
       - name: Unix processes test (BusyBox shell - fork, exec, wait, pipes, signals, keyboard input)
-        run: mkdir -p bbp && cp build/bb/busybox bbp/ && echo "Tenketsu USB test file" > bbp/readme.txt && python3 tools/bbtest.py tenketsu-kernel.iso bbp || true
+        run: mkdir -p bbp && cp build/bb/busybox bbp/ && echo "Tenketsu USB test file" > bbp/readme.txt && gcc -m32 -static -O2 -o bbp/gaistatic tools/progs/gai.c && python3 tools/bbtest.py tenketsu-kernel.iso bbp
       - name: Dynamic linking test (ld-linux.so.2, libc, libm, libpthread)
         run: |
           mkdir -p dynroot
           gcc -m32 -O2 -o dynroot/dynhello tools/linux/dynhello.c
           gcc -m32 -O2 -o dynroot/dynmath tools/linux/dynmath.c -lm
           gcc -m32 -O2 -pthread -o dynroot/dynthread tools/linux/dynthread.c
+          gcc -m32 -O2 -o dynroot/gaidyn tools/progs/gai.c
           python3 tools/dyntest.py tenketsu-kernel.iso dynroot build/bb/busybox
       - name: Package manager (tpkg install hello)
         run: python3 tools/tpkgtest.py tenketsu-kernel.iso build/bb/busybox
@@ -56,6 +57,7 @@ jobs:
           mkdir -p progs
           gcc -m32 -static -O2 -pthread -o progs/cprog tools/progs/cprog.c -lm && ls -la progs/cprog || true
           gcc -m32 -static -O2 -o progs/sockhttp tools/progs/sockhttp.c && ls -la progs/sockhttp || true
+          gcc -m32 -static -O2 -o progs/gaistatic tools/progs/gai.c && ls -la progs/gaistatic || true
           make -C sdk && cp sdk/out/* progs/ || true
           make build/win/bench.exe build/win/notes.exe && cp build/win/bench.exe build/win/notes.exe progs/ || true
           echo "Tenketsu USB test file" > progs/readme.txt

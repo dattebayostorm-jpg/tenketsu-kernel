@@ -83,6 +83,32 @@ typ("sleep 30\n"); time.sleep(2.5); combo("ctrl", "c"); time.sleep(1.5)
 typ("echo BB-INT-OK\n"); res["Ctrl+C"] = wait_for("BB-INT-OK", 10); print(("PASS " if res["Ctrl+C"] else "FAIL ") + "Ctrl+C")
 typ("busybox | head -n 1\n"); time.sleep(3)
 shot("99b-busybox-input-signals")
+def fresh(since, text, secs):
+    for _ in range(int(secs * 10)):
+        if text in log()[since:]: return True
+        time.sleep(0.1)
+    return False
+# /etc/hosts must stay localhost only. Names come from the DHCP nameserver.
+since = len(log())
+typ("cat /etc/hosts\n")
+res["hosts"] = fresh(since, "127.0.0.1 localhost", 15)
+hosts_out = log()[since:]
+if "example.com" in hosts_out or "deb.debian.org" in hosts_out: res["hosts"] = False
+print(("PASS " if res["hosts"] else "FAIL ") + "hosts", flush=True)
+if not res["hosts"]: print("hosts output:", hosts_out[-400:], flush=True)
+since = len(log())
+typ("cat /etc/resolv.conf\n")
+res["resolv.conf"] = fresh(since, "nameserver", 15)
+print(("PASS " if res["resolv.conf"] else "FAIL ") + "resolv.conf", flush=True)
+if not res["resolv.conf"]: print("resolv output:", log()[since:][-400:], flush=True)
+typ("/usb/busybox nslookup example.com; echo NSLOOKUP-DONE\n")
+saw_name = wait_for("Name:\texample.com", 30)
+saw_done = wait_for("NSLOOKUP-DONE", 20)
+res["nslookup"] = saw_name and saw_done
+print(("PASS " if res["nslookup"] else "FAIL ") + "nslookup", flush=True)
+typ("/usb/gaistatic\n")
+res["getaddrinfo"] = wait_for("GAI-OK", 40)
+print(("PASS " if res["getaddrinfo"] else "FAIL ") + "getaddrinfo", flush=True)
 typ("/usb/busybox wget -O - http://example.com\n")
 res["wget"] = wait_for("Example Domain", 90)
 print(("PASS " if res["wget"] else "FAIL ") + "wget", flush=True)
@@ -91,9 +117,10 @@ typ("exit\n"); time.sleep(3)
 typ("procs\n"); time.sleep(1)
 q.terminate(); time.sleep(2)
 L = log()
-keep = [l for l in L.splitlines() if any(x in l for x in ("BB-", "n1n2n3", "tty-input", "BusyBox v", "linux: unknown", "crashed", "signal:", "exec:", "task:", "Example Domain", "wget", "sock:", "bad address"))]
+keep = [l for l in L.splitlines() if any(x in l for x in ("BB-", "n1n2n3", "tty-input", "BusyBox v", "linux: unknown", "crashed", "signal:", "exec:", "task:", "Example Domain", "wget", "sock:", "bad address", "Name:", "nameserver", "GAI", "localhost", "timed out", "Can't find"))]
 print("\n".join(keep[-80:]))
 unknown = sorted(set(l.split("call ")[-1] for l in L.splitlines() if "linux: unknown system call" in l))
 print("system calls BusyBox asked for that Tenketsu doesn't have yet:", unknown)
 n = sum(res.values())
 print(f"BUSYBOX UNIX TEST: {n}/{len(res)} passed")
+sys.exit(0 if n == len(res) else 1)

@@ -101,6 +101,7 @@ static int etc_id(const char *p) {
     if (kstreq(p, "/etc/services")) return 4;
     if (kstreq(p, "/etc/host.conf")) return 5;
     if (kstreq(p, "/etc/protocols")) return 6;
+    if (kstreq(p, "/etc/gai.conf")) return 7;             /* which address family getaddrinfo tries first */
     return 0;
 }
 static int lfind_do(const char *p, LObj *o, int follow) {

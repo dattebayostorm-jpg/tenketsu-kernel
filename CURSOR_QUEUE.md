@@ -94,10 +94,9 @@ that installs real Debian i386 packages: `tpkg update` downloads the Debian book
 SHA256 in the index with busybox sha256sum - REQUIRED, refuse on mismatch). Test: `tpkg install hello` (GNU hello,
 tiny, dynamic) then `hello` prints "Hello, world!".
 
-## Job 8 extra (polish, small): hide passwords while typing
-`su`, `passwd`, `adduser` and the login screen must show `*` (or nothing) instead of the typed password in the
-Terminal (src/desktop.c / tsh.c and the users code). Never echo or log a password.
-Sockets (job 3) and shared libraries (job 7) are now on main, so busybox wget works inside Tenketsu.
-CI checks: poll at most every 3 minutes with `gh run list` / `gh run view ID --json status` (no `gh run watch`).
-
-Done on `job8-tpkg` (commit `885f085`). `/bin/tpkg` installs bookworm i386 packages with a SHA256 check, and symlinks are followed so GNU hello's dynamic linker loads. Passwords type as `*`. CI run 47894639734: `TPKG TEST: 3/3 passed`, serial `Hello, world!`, dynamic test 4/4, installer OK. See JOB_REPORT.md.
+## Job 9 - real DNS for programs (replace the /etc/hosts shortcut)
+Job 8 (branch job8-tpkg) wrote deb.debian.org and example.com into /etc/hosts because BusyBox only resolved names
+listed there. Fix it properly: serve /etc/resolv.conf (virtual /etc file, kind 7) with `nameserver <the DNS server
+Tenketsu got from DHCP>` (net.c), make sure UDP sendto/recvfrom to port 53 work for glibc and BusyBox resolvers (and
+getaddrinfo in glibc static + dynamic programs), then REMOVE the hard-coded IP lines from /etc/hosts (keep localhost).
+Test: busybox nslookup example.com, busybox wget http://example.com, tpkg update + tpkg install hello, no hosts entries.
