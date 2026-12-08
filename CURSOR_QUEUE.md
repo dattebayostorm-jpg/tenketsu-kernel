@@ -100,3 +100,5 @@ listed there. Fix it properly: serve /etc/resolv.conf (virtual /etc file, kind 7
 Tenketsu got from DHCP>` (net.c), make sure UDP sendto/recvfrom to port 53 work for glibc and BusyBox resolvers (and
 getaddrinfo in glibc static + dynamic programs), then REMOVE the hard-coded IP lines from /etc/hosts (keep localhost).
 Test: busybox nslookup example.com, busybox wget http://example.com, tpkg update + tpkg install hello, no hosts entries.
+
+Done on `job8-tpkg` (commit `c0829a4`). `/etc/hosts` is only localhost. `/etc/resolv.conf` names the DHCP server (`10.0.2.3` under QEMU), and `nsswitch.conf` says `hosts: files dns`. CI run 47969268579: BusyBox 19/19 (nslookup, wget, static getaddrinfo), dynamic 4/4 plus dynamic getaddrinfo, `TPKG TEST: 3/3` and `Hello, world!`, SDK 24/24, USB write 9/9, installer OK. See JOB_REPORT.md.

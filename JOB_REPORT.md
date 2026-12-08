@@ -195,3 +195,62 @@ Also required, and green: Build, dynamic linking `DYNAMIC LINK TEST: 4/4 passed`
 - BusyBox still resolves only the names written into `/etc/hosts` (`example.com` and `deb.debian.org`). Another host would need the same treatment.
 - `chown` and `utimensat` report success and do not store the owner or the file time. `ftruncate64` reports success and does not shrink a file.
 - The package index is about 17 MB. Writing it through 4 KB blocks is most of the install time.
+
+# Job 9 — real DNS for programs
+
+## What was built
+
+`/etc/hosts` is only `127.0.0.1 localhost`. The kernel no longer looks up `example.com` or `deb.debian.org` and writes those addresses into that file.
+
+`/etc/resolv.conf` is still a virtual file (kind 7). It lists `nameserver` as the address DHCP put in `dnsip` (QEMU's user network answers with `10.0.2.3`), plus `options no-aaaa single-request` so glibc does not try an IPv6 address this stack cannot route. `/etc/nsswitch.conf` now says `hosts: files dns`, which is what makes glibc's built-in resolver send a UDP query. `/etc/gai.conf` prefers IPv4 if both families come back. BusyBox `nslookup` reads `resolv.conf` and sends its own UDP query. `wget` and other programs use `getaddrinfo`, which does the same.
+
+Program UDP sockets keep a 1232-byte datagram, which is the size glibc asks for with EDNS, and they will not pick the kernel resolver's own port (53000) as a source port.
+
+## CI
+
+Green run: **47969268579** (commit `c0829a4`).
+https://github.com/dattebayostorm-jpg/tenketsu-kernel/actions/runs/47969268579
+
+`gh run view 47969268579 --log-failed` was empty. One round. Build succeeded. No follow-up fix.
+
+## Test results (run 47969268579)
+
+BusyBox, required (the step fails the job):
+
+- `BUSYBOX UNIX TEST: 19/19 passed`
+- `PASS hosts` — serial shows `127.0.0.1 localhost` and not `example.com` or `deb.debian.org` in that file
+- `PASS resolv.conf` — serial `dns: nameserver 10.0.2.3`
+- `PASS nslookup` — serial `Name:	example.com`
+- `PASS getaddrinfo` — static glibc, serial `GAI-OK 172.66.147.243`
+- `PASS wget` — page body contains `Example Domain`
+- The earlier 15 checks, including Ctrl+C, still passed
+
+Dynamic linking, required:
+
+- `DYNAMIC LINK TEST: 4/4 passed` (copy libs, dynhello, dynmath, dynthread)
+- `dynamic getaddrinfo: PASS` — serial `GAI-OK 172.66.147.243`
+
+Package manager, required:
+
+- `PASS install hello`
+- `PASS sha256`
+- `PASS hello`
+- Serial: `TPKG-UPDATE-OK`, `tpkg: unpacked gcc-12-base`, `tpkg: unpacked libgcc-s1`, `tpkg: unpacked libc6`, `tpkg: unpacked hello`, `TPKG-INSTALLED hello`, `Hello, world!`
+- `TPKG TEST: 3/3 passed`
+
+Also green:
+
+- SDK selftest: `SDK SELFTEST PASSED 24/24`
+- USB write: `USB WRITE TEST PASSED 9/9`
+- Installer: `INSTALLER OK: True`
+- Program files also printed `GAI-OK 104.20.23.154` for the same static `getaddrinfo` program (example.com has more than one address)
+- Desktop video, Tenketsu Boot, and the other hardware steps completed. Publish was skipped (it only publishes from main).
+
+## Not finished
+
+- `mprotect` still does not change page permissions. `munmap` still keeps the frames until the process exits.
+- `openat` and `readlinkat` still treat a relative path as relative to the current folder, not to some other directory fd.
+- No vDSO. `pread64` still rejects an offset at or above 4 GB.
+- The TCP stack still does not retransmit our own data segments. A DNS answer that does not fit in one UDP datagram is not retried over TCP by anything in the kernel; glibc will try TCP itself if the server sets the truncated bit.
+- No IPv6. `options no-aaaa` and `/etc/gai.conf` keep programs on IPv4.
+- `chown` and `utimensat` still report success and do not store the owner or the file time. `ftruncate64` still reports success and does not shrink a file.
