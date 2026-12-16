@@ -287,7 +287,7 @@ static void snap_drag(int a, int x, int y) {
     int bx = FW / 2 - SN_PW / 2, by = TOPH + 10;               /* the snap bar */
     if (sn_bar == 2 && !inr(x, y, bx - 16, TOPH, SN_PW + 32, SN_PH + 26)) sn_bar = 0;
     if (sn_bar < 2) sn_bar = (y < TOPH + 150 && x > FW / 2 - 260 && x < FW / 2 + 260) ? 1 : 0;
-    if (sn_bar == 1 && y < TOPH + 44 && x > FW / 2 - 90 && x < FW / 2 + 90) sn_bar = 2;
+    if (sn_bar == 1 && inr(x, y, bx - 16, TOPH, SN_PW + 32, SN_PH + 10)) sn_bar = 2;   /* over the handle / where the bar drops */
     if (sn_bar == 2 && !tk) { int l, zi; if (sn_panel_hit(bx, by, x, y, &l, &zi)) { tk = 1; tl = l; tz = zi; tas = 1; } }
     if (tk && !sn_tk) { sn_pv[0] = x - 30; sn_pv[1] = y - 20; sn_pv[2] = 60; sn_pv[3] = 40; }   /* preview grows from the cursor */
     sn_tk = tk; sn_tl = tl; sn_tz = tz; sn_tas = tas;
