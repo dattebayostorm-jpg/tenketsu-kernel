@@ -1159,6 +1159,7 @@ static int tb_slot_x(int n, int i) { return tb_x0(n) + i * (TBS + TBG); }       
 static int tb_clock_w(void) { return 92; }
 static int tb_tray_w(void) { return 96; }
 static int tb_tray_x(void) { return FW - 12 - tb_clock_w() - 4 - tb_tray_w(); }
+static int tb_one_x(void) { return tb_tray_x() - 4 - 40; }                 /* Tenketsu One (assistant) button */
 static void tb_icon_wifi(int cx, int cy, uint32_t c) { for (int i = 0; i < 4; i++) fill(cx - 7 + i * 4, cy + 5 - i * 3, 3, 3 + i * 3, c); }
 static void tb_icon_vol(int cx, int cy, uint32_t c) {
     fill(cx - 7, cy - 2, 4, 5, c); for (int i = 0; i < 5; i++) fill(cx - 3 + i, cy - 2 - i, 1, 5 + i * 2, c);
@@ -1191,6 +1192,11 @@ static void draw_dock(void) {                              /* the taskbar */
         ftc(tx + tw / 2, tyy + (26 - F_SM.h) / 2, nm, C_TXT, &F_SM);
     }
     int trx = tb_tray_x(), cy = ty + TBH / 2;               /* tray */
+    { int ox = tb_one_x(), on = W[A_ASSIST].open && win_shown(A_ASSIST);   /* Tenketsu One button, like Copilot's */
+      if (on || inr(mx, my, ox, by, 40, 40)) rrect(ox, by, 40, 40, 6, 0xFFFFFF, on ? 26 : 18);
+      blit(&IMG_LOGO18, ox + 11, by + 11, 255);
+      if (inr(mx, my, ox, by, 40, 40)) { const char *nm = "Tenketsu One (Win+C)"; int tw = ftw(nm, &F_SM) + 20, tx = ox + 20 - tw / 2; if (tx + tw > FW - 4) tx = FW - 4 - tw;
+          rrect(tx, ty - 34, tw, 26, 6, 0x2B2E35, 245); rstroke(tx, ty - 34, tw, 26, 6, 0xFFFFFF, 30); ftc(tx + tw / 2, ty - 34 + (26 - F_SM.h) / 2, nm, C_TXT, &F_SM); } }
     if (inr(mx, my, trx, by, tb_tray_w(), 40)) rrect(trx, by, tb_tray_w(), 40, 6, 0xFFFFFF, 18);
     tb_icon_wifi(trx + 22, cy, C_TXT); tb_icon_vol(trx + 50, cy, C_TXT); tb_icon_batt(trx + 76, cy, C_TXT);
     int clx = FW - 12 - tb_clock_w();
@@ -1200,13 +1206,14 @@ static void draw_dock(void) {                              /* the taskbar */
     ftr(clx + tb_clock_w() - 10, by + 3, t, C_TXT, &F_SM); ftr(clx + tb_clock_w() - 10, by + 21, d, C_TXT, &F_SM);
     shade(FW - 6, ty + 10, 1, TBH - 20, 0xFFFFFF, 40);      /* show-desktop sliver */
 }
-/* where a press on the taskbar lands: -10 Start, -11 Search, -12 tray, -13 clock, -14 Task View, -15 Widgets, app index, -1 empty, -2 not taskbar */
+/* where a press on the taskbar lands: -10 Start, -11 Search, -12 tray, -13 clock, -14 Task View, -15 Widgets, -16 Tenketsu One, app index, -1 empty, -2 not taskbar */
 static int dock_hit(int x, int y) {
     if (y < FH - TBH) return -2;
     int it[NMAX + TB_PINNED], n = dock_items(it), by = FH - TBH + (TBH - 40) / 2;
     for (int i = 0; i < n + TB_FIXED; i++) if (inr(x, y, tb_slot_x(n, i), by, TBS, 40)) return i == 0 ? -10 : i == 1 ? -11 : i == 2 ? -14 : it[i - TB_FIXED];
     if (wg_taskbar_w() > 0 && inr(x, y, 8, by, wg_taskbar_w(), 40)) return -15;
     if (inr(x, y, tb_tray_x(), by, tb_tray_w(), 40)) return -12;
+    if (inr(x, y, tb_one_x(), by, 40, 40)) return -16;
     if (inr(x, y, FW - 12 - tb_clock_w(), by, tb_clock_w(), 40)) return -13;
     return -1;
 }
@@ -1712,6 +1719,9 @@ static void snap_top(int where) {
     else if (where == 2) { w->x = (FW - w->w) / 2; w->y = TOPH + (FH - TOPH - TBH - 8 - w->h) / 2; if (w->y < TOPH + 4) w->y = TOPH + 4; }
     else w->min = 1;
 }
+static void tenketsu_one_toggle(void) {               /* the on-device Tenketsu One assistant (A_ASSIST) */
+    if (W[A_ASSIST].open && win_shown(A_ASSIST) && top_app() == A_ASSIST) close_app(A_ASSIST); else open_app(A_ASSIST);
+}
 static void handle_shortcut(int sc) {
     if (locked) { if (sc == SC_WIN && !acct_has_pw) unlock(); return; }
     if (snap_shortcut(sc) || vd_shortcut(sc) || wg_shortcut(sc)) return;
@@ -1722,6 +1732,7 @@ static void handle_shortcut(int sc) {
     }
     switch (sc) {
     case SC_WIN_S: panels_close(); start_open(); break;
+    case SC_WIN_C: tenketsu_one_toggle(); break;
     case SC_WIN: panels_close(); if (launcher) launcher = 0; else start_open(); break;
     case SC_WIN_D: show_desktop(); break;
     case SC_WIN_E: open_app(A_FILES); break;
@@ -1775,6 +1786,7 @@ static void on_press(int x, int y) {
         else if (d == -13) { ui_qs_open = 0; ui_nc_open = !ui_nc_open; }
         else if (d == -14) vd_toggle();
         else if (d == -15) wg_taskbar_click();
+        else if (d == -16) tenketsu_one_toggle();
         else if (d >= 0) { if (W[d].open && top_app() == d && !W[d].min) W[d].min = 1; else open_app(d); }
         return;
     }
