@@ -50,8 +50,8 @@ T0=$(date +%s.%N)
 sleep 1.0; shot 0-splash
 sleep 2.5; shot 1-lock
 click 512 600; sleep 1.2; shot 2-desktop                 # unlock (toast slides in)
-launch() { click 60 15; sleep 0.4; typ "$1"; sleep 0.8; }  # top-left Tenketsu button opens the launcher; type + Enter
-click 60 15; sleep 0.4; key t; sleep 0.6; shot 3-launcher; key esc; sleep 0.3
+launch() { key meta_l; sleep 0.5; typ "$1"; sleep 0.8; }  # Windows key opens Start; type + Enter
+click 296 744; sleep 0.6; shot 3-start; click 296 744; sleep 0.3; key meta_l; sleep 0.4; key t; sleep 0.6; shot 3b-start-search; key esc; key esc; sleep 0.3
 launch terminal; typ sysinfo; typ ls; typ "cat todo.txt"; shot 4-terminal
 launch files; sleep 0.5; shot 5-files
 launch text; typ "Hello from Tenketsu OS"; typ "Written from scratch."; shot 6-editor
@@ -75,7 +75,7 @@ launch terminal; typ clear; typ ifconfig; typ "ping 10.0.2.2"; typ "host example
 key esc; sleep 0.5; launch browser; sleep 1.5; shot 21-browser-home
 typ "info.cern.ch"; sleep 4; shot 22-browser-cern
 key down; key down; sleep 0.4
-click 60 15; sleep 0.4; typ browser; sleep 0.5
+key meta_l; sleep 0.4; typ browser; sleep 0.5
 typ "india"; sleep 8; shot 23-browser-search
 launch store; sleep 0.5; click 386 372; sleep 2; click 601 372; sleep 2; click 171 492; sleep 2; click 386 492; sleep 2; click 601 492; sleep 2; click 171 612; sleep 2.2; shot 24-store-all
 launch 2048; key left; key up; key right; key down; key left; sleep 0.5; shot 25-2048
@@ -104,8 +104,8 @@ launch security; sleep 0.6; shot 42-security
 launch text; sleep 0.4; combo meta_l dot; sleep 0.8; shot 48-emoji; key esc
 combo meta_l d; sleep 0.6; shot 49-show-desktop
 rclick 600 400; sleep 0.6; shot 50-context-menu; key esc
-click 990 15; sleep 0.8; shot 51-notifications; key esc
-click 800 15; sleep 0.8; shot 52-quick-settings; key esc
+click 966 744; sleep 0.8; shot 51-notifications; key esc
+click 868 744; sleep 0.8; shot 52-quick-settings; key esc
 combo meta_l d; sleep 0.4; combo alt tab; sleep 0.6; shot 53-after-alttab
 launch javascript; sleep 0.6; typ "let a = [1, 2, 3, 4, 5]"; typ "a.map(x => x * x).filter(x => x > 4)"; typ "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }"; typ "fib(20)"; typ "console.log(6 * 7, [1, 2].length)"; sleep 0.5; shot 65-javascript
 launch terminal; typ clear; typ linux; typ "./hello"; typ "./primes"; typ "./countdown"; sleep 2; shot 64-linux-binaries

@@ -15,7 +15,8 @@ static uint32_t ACC = 0x22D3EE;
 #define C_DIM 0x94A3B8
 #define C_FAINT 0x64748B
 #define C_PANEL 0x1A2035
-#define TOPH 30
+#define TOPH 0
+#define TBH 48                                   /* taskbar height (bottom of the screen) */
 #define TITLEH 40
 
 static void cpy32(uint32_t *d, const uint32_t *s, uint32_t n) { __asm__ volatile("rep movsl" : "+D"(d), "+S"(s), "+c"(n) : : "memory"); }
@@ -946,8 +947,8 @@ static void win_geometry(int a) {
     int cw = AI[a].cw, ch = AI[a].ch;
     if (a == A_TERM) { cw = TCOLS * mono_w() + 40; ch = TROWS * F_MONO.h + 34; }
     W[a].w = cw + 2; W[a].h = ch + TITLEH + 2;
-    W[a].x = (FW - W[a].w) / 2 + ((a * 37) % 160) - 80; W[a].y = TOPH + 14 + ((a * 23) % 70);
-    if (W[a].x < 8) W[a].x = 8; if (W[a].y + W[a].h > FH - 96) W[a].y = TOPH + 8;
+    W[a].x = (FW - W[a].w) / 2 + ((a * 37) % 160) - 80; W[a].y = 44 + ((a * 23) % 70);
+    if (W[a].x < 8) W[a].x = 8; if (W[a].y + W[a].h > FH - TBH - 8) W[a].y = 38;
 }
 static void open_app(int a) {
     if (a < 0 || a >= NAPP) return;
@@ -970,26 +971,37 @@ static int resizable(int a) {
 }
 static void toggle_max(int a) {
     Win *w = &W[a];
-    if (!resizable(a)) { w->x = (FW - w->w) / 2; w->y = TOPH + (FH - TOPH - 96 - w->h) / 2; if (w->y < TOPH + 4) w->y = TOPH + 4; return; }
-    if (!w->max) { w->sx = w->x; w->sy = w->y; w->sw = w->w; w->sh = w->h; w->x = 0; w->y = TOPH; w->w = FW; w->h = FH - TOPH - 88; w->max = 1; }
+    if (!resizable(a)) { w->x = (FW - w->w) / 2; w->y = TOPH + (FH - TOPH - TBH - 8 - w->h) / 2; if (w->y < TOPH + 4) w->y = TOPH + 4; return; }
+    if (!w->max) { w->sx = w->x; w->sy = w->y; w->sw = w->w; w->sh = w->h; w->x = 0; w->y = TOPH; w->w = FW; w->h = FH - TOPH - TBH; w->max = 1; }
     else { w->x = w->sx; w->y = w->sy; w->w = w->sw; w->h = w->sh; w->max = 0; }
 }
+/* Windows 11 style frame: icon + title on the left, minimise / maximise / close on the right */
+#define CAPW 46
+static int cap_hit(const Win *w, int x, int y) {              /* 0 = close, 1 = minimise, 2 = maximise, -1 = none */
+    if (y < w->y || y >= w->y + TITLEH - 6) return -1;
+    int r = w->x + w->w - x;
+    if (r <= 0) return -1; if (r <= CAPW) return 0; if (r <= CAPW * 2) return 2; if (r <= CAPW * 3) return 1;
+    return -1;
+}
 static void draw_window(int a) {
-    Win *w = &W[a]; int x = w->x, y = w->y, ww = w->w, hh = w->h, f = top_app() == a;
-    shadow(x, y, ww, hh, 14);
-    glass(x, y, ww, hh, 14, 0x0B1020, 200, 255);
-    shade(x + 1, y + TITLEH, ww - 2, 1, 0xFFFFFF, 22);
-    rstroke(x, y, ww, hh, 14, 0xFFFFFF, f ? 70 : 34);
-    static const uint32_t LIGHT[3] = { 0xFF5F57, 0xFEBC2E, 0x28C840 };
-    for (int i = 0; i < 3; i++) {
-        int cx = x + 22 + i * 22, cy = y + 20;
-        aadisc(cx, cy, 7, f || inr(mx, my, x + 10, y + 8, 70, 24) ? LIGHT[i] : 0x4B5563, 255);
-        if (inr(mx, my, x + 10, y + 8, 70, 24)) { if (i == 0) { tline(cx - 3, cy - 3, cx + 3, cy + 3, 2, 0x5A0F0B); tline(cx - 3, cy + 3, cx + 3, cy - 3, 2, 0x5A0F0B); } else if (i == 1) fill(cx - 3, cy, 7, 2, 0x6B4A07); else { fill(cx - 3, cy, 7, 2, 0x0B4A14); fill(cx, cy - 3, 2, 7, 0x0B4A14); } }
+    Win *w = &W[a]; int x = w->x, y = w->y, ww = w->w, hh = w->h, f = top_app() == a, rad = w->max ? 0 : 9;
+    if (!w->max) shadow(x, y, ww, hh, 12);
+    glass(x, y, ww, hh, rad, 0x1B1D22, 232, 255);
+    rstroke(x, y, ww, hh, rad, f ? ACC : 0xFFFFFF, f ? 90 : 30);
+    aicon(a, 0, x + 12, y + (TITLEH - 22) / 2, f ? 255 : 150);
+    ftext(x + 44, y + (TITLEH - F_UI.h) / 2, AI[a].name, f ? C_TXT : C_DIM, &F_UI);
+    int hv = cap_hit(w, mx, my), by = y + (TITLEH - 8) / 2;
+    for (int k = 0; k < 3; k++) {                              /* k: 0 close, 1 maximise, 2 minimise (right to left) */
+        int bx = x + ww - CAPW * (k + 1), cx = bx + CAPW / 2, kind = k == 0 ? 0 : (k == 1 ? 2 : 1);
+        if (hv == kind) { if (kind == 0) fill(bx, y + 1, CAPW - (k == 0 ? rad / 2 : 0), TITLEH - 7, 0xC42B1C); else shade(bx, y + 1, CAPW, TITLEH - 7, 0xFFFFFF, 26); }
+        uint32_t ic = (hv == kind && kind == 0) ? 0xFFFFFF : (f ? C_TXT : C_DIM);
+        if (kind == 0) { tline(cx - 5, by - 1, cx + 5, by + 9, 1, ic); tline(cx - 5, by + 9, cx + 5, by - 1, 1, ic); }
+        else if (kind == 1) fill(cx - 5, by + 4, 11, 1, ic);
+        else if (w->max) { rstroke(cx - 3, by - 1, 8, 8, 2, ic, 255); fill(cx - 5, by + 2, 8, 8, 0x1B1D22); rstroke(cx - 5, by + 1, 8, 8, 2, ic, 255); }
+        else rstroke(cx - 5, by - 1, 10, 10, 2, ic, 255);
     }
-    aicon(a, 0, x + ww / 2 - ftw(AI[a].name, &F_UIB) / 2 - 30, y + 9, f ? 255 : 150);
-    ftc(x + ww / 2, y + (TITLEH - F_UIB.h) / 2, AI[a].name, f ? C_TXT : C_DIM, &F_UIB);
     app_draw(a, x + 1, y + TITLEH + 1, ww - 2, hh - TITLEH - 2);
-    if (resizable(a) && !w->max) for (int k = 0; k < 3; k++) tline(x + ww - 6 - k * 5, y + hh - 4, x + ww - 4, y + hh - 6 - k * 5, 2, 0x94A3B8);
+    if (resizable(a) && !w->max) for (int k = 0; k < 3; k++) tline(x + ww - 6 - k * 5, y + hh - 4, x + ww - 4, y + hh - 6 - k * 5, 1, 0x6B7280);
 }
 
 /* ================================================================== shell UI: top bar, dock, launcher, lock screen, toast */
@@ -1046,7 +1058,7 @@ static void show_desktop(void) {
     else { for (int a = 0; a < NAPP; a++) if (desk_saved[a] && W[a].open) W[a].min = 0; desk_hidden = 0; }
 }
 /* a picture as wallpaper: scaled to the screen, blurred copy for the glass */
-static uint32_t *cw_pix, *cw_blur; static unsigned char *cw_thumb; static Img cw_img;
+static uint32_t *cw_pix, *cw_blur; static unsigned char *cw_thumb; static Img cw_img; static int cw_quiet;
 static void box_blur_pass(const uint32_t *src, uint32_t *dst, int n, int stride, int count, int step, int r) {
     for (int line = 0; line < count; line++) {
         const uint32_t *s0 = src + line * stride; uint32_t *d0 = dst + line * stride;
@@ -1069,7 +1081,42 @@ static void set_custom_wallpaper(const uint32_t *src, int sw, int sh, int sstrid
     for (int j = 0; j < 90; j++) for (int i = 0; i < 120; i++) { uint32_t p = cw_pix[(j * FH / 90) * FW + i * FW / 120]; unsigned char *q = cw_thumb + (j * 120 + i) * 4; q[0] = (unsigned char)(p >> 16); q[1] = (unsigned char)(p >> 8); q[2] = (unsigned char)p; q[3] = 255; }
     cw_img.w = 120; cw_img.h = 90; cw_img.p = cw_thumb;
     WALLS[4] = cw_pix; BLURS[4] = cw_blur; WALL_THUMB[4] = &cw_img; nwall = 5; set_wallpaper(4);
-    notify("Wallpaper changed", "Your picture is now the desktop background");
+    if (!cw_quiet) notify("Wallpaper changed", "Your picture is now the desktop background");
+}
+/* "Bloom": the default wallpaper, drawn at start-up at the screen's own size - a deep blue field
+ * with soft overlapping petals of light, so it is sharp on any resolution. Integer maths only. */
+static void bloom_wallpaper(void) {
+    uint32_t *b = kmalloc((uint32_t)(FW * FH * 4)); if (!b) return;
+    for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {               /* background: navy -> near black */
+        int t = (y * 255) / FH, u = (x * 255) / FW;
+        int r = 10 + (20 * (255 - t)) / 255, g = 18 + (40 * (255 - t)) / 255 + u / 40, bb2 = 40 + (90 * (255 - t)) / 255;
+        b[y * FW + x] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)bb2;
+    }
+    /* petals: centre, radii (fraction of screen /100), tilt (dx per dy /100), colour, strength */
+    static const int P[6][7] = {
+        { 52, 60, 30, 44, -35, 0x1E6FFF, 200 }, { 60, 58, 26, 40, 40, 0x38BDF8, 170 }, { 46, 64, 24, 36, 10, 0x6366F1, 150 },
+        { 56, 50, 18, 30, -60, 0x22D3EE, 140 }, { 50, 70, 34, 20, 0, 0x0EA5E9, 120 }, { 64, 66, 16, 26, 70, 0xA78BFA, 110 } };
+    for (int k = 0; k < 6; k++) {
+        int cx = P[k][0] * FW / 100, cy = P[k][1] * FH / 100, rx = P[k][2] * FW / 100, ry = P[k][3] * FH / 100, tilt = P[k][4];
+        uint32_t c = (uint32_t)P[k][5]; int str = P[k][6];
+        int y0 = cy - ry - rx, y1 = cy + ry + rx; if (y0 < 0) y0 = 0; if (y1 > FH) y1 = FH;
+        for (int y = y0; y < y1; y++) {
+            int dy = y - cy;
+            for (int x = 0; x < FW; x++) {
+                int dx = x - cx - dy * tilt / 100;                         /* lean the petal */
+                long long d = (long long)dx * dx * 10000 / ((long long)rx * rx) + (long long)dy * dy * 10000 / ((long long)ry * ry);
+                if (d >= 10000) continue;
+                int a = (int)((10000 - d) * str / 10000); a = a * a / 255;  /* soft falloff */
+                uint32_t *q = &b[y * FW + x]; uint32_t o = *q;             /* add light (screen-like) */
+                int r = (int)((o >> 16) & 255) + (int)(((c >> 16) & 255) * (unsigned)a / 255);
+                int g = (int)((o >> 8) & 255) + (int)(((c >> 8) & 255) * (unsigned)a / 255);
+                int bl2 = (int)(o & 255) + (int)((c & 255) * (unsigned)a / 255);
+                *q = ((uint32_t)(r > 255 ? 255 : r) << 16) | ((uint32_t)(g > 255 ? 255 : g) << 8) | (uint32_t)(bl2 > 255 ? 255 : bl2);
+            }
+        }
+    }
+    cw_quiet = 1; set_custom_wallpaper(b, FW, FH, FW); cw_quiet = 0;
+    kfree(b);
 }
 static void accent_from_wallpaper(void) {                          /* pick the most vivid bright colour in the wallpaper */
     uint32_t best = ACC; int bs = -1;
@@ -1083,71 +1130,86 @@ static void accent_from_wallpaper(void) {                          /* pick the m
     ACC = best; notify("Accent colour", "Matched to your wallpaper");
 }
 
-static void draw_topbar(void) {
-    glass(0, 0, FW, TOPH, 0, 0x05070F, 150, 255);
-    shade(0, TOPH - 1, FW, 1, 0xFFFFFF, 26);
-    int hov = inr(mx, my, 0, 0, 132, TOPH);
-    if (hov || launcher) rrect(4, 3, 124, TOPH - 6, 8, 0xFFFFFF, 30);
-    blit(&IMG_LOGO18, 12, 5, 255);
-    ftext(38, (TOPH - F_UIB.h) / 2, "Tenketsu", C_TXT, &F_UIB);
-    int a = top_app();
-    if (a >= 0) ftext(146, (TOPH - F_UI.h) / 2, AI[a].name, C_DIM, &F_UI);
-    char t[8], d[32]; clock_str(t); date_str(d, 0);
-    ftr(FW - 14, (TOPH - F_UIB.h) / 2, t, C_TXT, &F_UIB);
-    ftr(FW - 26 - ftw(t, &F_UIB), (TOPH - F_UI.h) / 2, d, C_DIM, &F_UI);
-    /* status icons: battery-less desktop, so show a little "wifi-less" chip and the Tenketsu mark */
-    int sx0 = FW - 52 - ftw(t, &F_UIB) - ftw(d, &F_UI);
-    rrect(sx0 - 34, 8, 26, 14, 4, 0xFFFFFF, 0); rstroke(sx0 - 34, 8, 24, 14, 4, C_DIM, 200); fill(sx0 - 31, 11, 14, 8, C_TXT); fill(sx0 - 10, 12, 2, 6, C_DIM);
-}
-
-#define DOCK_PINNED 8
-static const int PINNED[DOCK_PINNED] = { A_BROWSER, A_FILES, A_TERM, A_EDIT, A_CALC, A_PAINT, A_STORE, A_SET };
+/* ================================================================== taskbar (Windows 11 style)
+ * One bar along the bottom: Start + Search + pinned and running apps in the centre, the tray
+ * (network, sound, battery -> Quick Settings) and the clock (-> notifications + calendar) on the right. */
+#define TB_PINNED 8
+static const int PINNED[TB_PINNED] = { A_FILES, A_BROWSER, A_TERM, A_EDIT, A_STORE, A_SET, A_CALC, A_PAINT };
 static int dock_items(int *out) {
     int n = 0;
-    for (int i = 0; i < DOCK_PINNED; i++) out[n++] = PINNED[i];
-    for (int a = 0; a < NAPP; a++) if (W[a].open) { int p = 0; for (int i = 0; i < DOCK_PINNED; i++) if (PINNED[i] == a) p = 1; if (!p) out[n++] = a; }
+    for (int i = 0; i < TB_PINNED; i++) out[n++] = PINNED[i];
+    for (int a = 0; a < NAPP; a++) if (W[a].open) { int p = 0; for (int i = 0; i < TB_PINNED; i++) if (PINNED[i] == a) p = 1; if (!p) out[n++] = a; }
     return n;
 }
-#define DS 50
-#define DG 14
-static void dock_geom(int n, int *dx, int *dy, int *dw, int *dh) { *dw = n * DS + (n - 1) * DG + 32 + (n > DOCK_PINNED ? 12 : 0); *dh = DS + 22; *dx = (FW - *dw) / 2; *dy = FH - *dh - 10; }
-static int dock_x(int i, int dx) { return dx + 16 + i * (DS + DG) + (i >= DOCK_PINNED ? 12 : 0); }
-static void draw_dock(void) {
-    int it[NMAX + DOCK_PINNED], n = dock_items(it), dx, dy, dw, dh; dock_geom(n, &dx, &dy, &dw, &dh);
-    shadow(dx, dy, dw, dh, 22);
-    glass(dx, dy, dw, dh, 22, 0x0A0E1A, 140, 255);
-    rstroke(dx, dy, dw, dh, 22, 0xFFFFFF, 45);
-    if (n > DOCK_PINNED) shade(dock_x(DOCK_PINNED, dx) - 13, dy + 14, 1, dh - 28, 0xFFFFFF, 60);
-    int hv = -1;
-    if (inr(mx, my, dx, dy - 20, dw, dh + 20)) for (int i = 0; i < n; i++) if (inr(mx, my, dock_x(i, dx) - DG / 2, dy - 20, DS + DG, dh + 20)) hv = i;
-    for (int i = 0; i < n; i++) {
-        int a = it[i], ix = dock_x(i, dx), iy = dy + 11;
-        if (i == hv && dock_mag) aicon(a, 2, ix + DS / 2 - 36, iy + DS - 72 - 8, 255);
-        else aicon(a, 1, ix, iy, 255);
-        if (W[a].open) aadisc(ix + DS / 2, dy + dh - 5, 2, 0xFFFFFF, 220);
-    }
-    if (hv >= 0) {
-        const char *nm = AI[it[hv]].name; int tw = ftw(nm, &F_UI) + 24, tx = dock_x(hv, dx) + DS / 2 - tw / 2, ty = dy - (dock_mag ? 66 : 40);
-        rrect(tx, ty, tw, 26, 13, 0x0B0F1A, 230); rstroke(tx, ty, tw, 26, 13, 0xFFFFFF, 40);
-        ftc(tx + tw / 2, ty + (26 - F_UI.h) / 2, nm, C_TXT, &F_UI);
-    }
+#define TBS 44                                            /* taskbar button size */
+#define TBG 4
+static int tb_x0(int n) { int slots = n + 2; return (FW - (slots * TBS + (slots - 1) * TBG)) / 2; }   /* +2 = Start, Search */
+static int tb_slot_x(int n, int i) { return tb_x0(n) + i * (TBS + TBG); }                            /* i: 0 Start, 1 Search, 2.. apps */
+static int tb_clock_w(void) { return 92; }
+static int tb_tray_w(void) { return 96; }
+static int tb_tray_x(void) { return FW - 12 - tb_clock_w() - 4 - tb_tray_w(); }
+static void tb_icon_wifi(int cx, int cy, uint32_t c) { for (int i = 0; i < 4; i++) fill(cx - 7 + i * 4, cy + 5 - i * 3, 3, 3 + i * 3, c); }
+static void tb_icon_vol(int cx, int cy, uint32_t c) {
+    fill(cx - 7, cy - 2, 4, 5, c); for (int i = 0; i < 5; i++) fill(cx - 3 + i, cy - 2 - i, 1, 5 + i * 2, c);
+    tline(cx + 5, cy - 3, cx + 6, cy + 3, 1, c); tline(cx + 8, cy - 6, cx + 9, cy + 6, 1, c);
 }
+static void tb_icon_batt(int cx, int cy, uint32_t c) { rstroke(cx - 9, cy - 5, 17, 10, 2, c, 255); fill(cx + 8, cy - 2, 2, 4, c); fill(cx - 7, cy - 3, 10, 6, c); }
+static void draw_dock(void) {                              /* the taskbar */
+    int ty = FH - TBH;
+    glass(0, ty, FW, TBH, 0, 0x16181D, 205, 255);
+    shade(0, ty, FW, 1, 0xFFFFFF, 30);
+    int it[NMAX + TB_PINNED], n = dock_items(it), by = ty + (TBH - 40) / 2, hv = -1;
+    for (int i = 0; i < n + 2; i++) { int bx = tb_slot_x(n, i); if (inr(mx, my, bx, by, TBS, 40)) hv = i; }
+    for (int i = 0; i < n + 2; i++) {
+        int bx = tb_slot_x(n, i), cx = bx + TBS / 2, cy = by + 20;
+        int act = (i == 0 && launcher) || (i >= 2 && top_app() == it[i - 2] && !launcher);
+        if (i == hv || act) rrect(bx, by, TBS, 40, 6, 0xFFFFFF, act ? 26 : 18);
+        if (i == 0) blit(&IMG_LOGO18, cx - 9, cy - 9, 255);
+        else if (i == 1) { rstroke(cx - 8, cy - 8, 12, 12, 6, C_TXT, 255); tline(cx + 2, cy + 2, cx + 7, cy + 7, 2, C_TXT); }
+        else {
+            int a = it[i - 2]; aicon(a, 0, cx - 11, cy - 13, 255);
+            if (W[a].open) { int f = top_app() == a && !W[a].min, pw = f ? 16 : 6; rrect(cx - pw / 2, by + 36, pw, 3, 1, f ? ACC : 0x9CA3AF, 255); }
+        }
+    }
+    if (hv >= 0 && !launcher) {                             /* tooltip above the hovered button */
+        const char *nm = hv == 0 ? "Start" : hv == 1 ? "Search" : AI[it[hv - 2]].name;
+        int tw = ftw(nm, &F_SM) + 20, tx = tb_slot_x(n, hv) + TBS / 2 - tw / 2, tyy = ty - 34;
+        rrect(tx, tyy, tw, 26, 6, 0x2B2E35, 245); rstroke(tx, tyy, tw, 26, 6, 0xFFFFFF, 30);
+        ftc(tx + tw / 2, tyy + (26 - F_SM.h) / 2, nm, C_TXT, &F_SM);
+    }
+    int trx = tb_tray_x(), cy = ty + TBH / 2;               /* tray */
+    if (inr(mx, my, trx, by, tb_tray_w(), 40)) rrect(trx, by, tb_tray_w(), 40, 6, 0xFFFFFF, 18);
+    tb_icon_wifi(trx + 22, cy, C_TXT); tb_icon_vol(trx + 50, cy, C_TXT); tb_icon_batt(trx + 76, cy, C_TXT);
+    int clx = FW - 12 - tb_clock_w();
+    if (inr(mx, my, clx, by, tb_clock_w(), 40)) rrect(clx, by, tb_clock_w(), 40, 6, 0xFFFFFF, 18);
+    char t[8], d[16]; clock_str(t);
+    two(d, cd_); d[2] = '-'; two(d + 3, cmo_); d[5] = '-'; num_str((uint32_t)cy_, d + 6);
+    ftr(clx + tb_clock_w() - 10, by + 3, t, C_TXT, &F_SM); ftr(clx + tb_clock_w() - 10, by + 21, d, C_TXT, &F_SM);
+    shade(FW - 6, ty + 10, 1, TBH - 20, 0xFFFFFF, 40);      /* show-desktop sliver */
+}
+/* where a press on the taskbar lands: -10 Start, -11 Search, -12 tray, -13 clock, app index, -1 empty, -2 not taskbar */
 static int dock_hit(int x, int y) {
-    int it[NMAX + DOCK_PINNED], n = dock_items(it), dx, dy, dw, dh; dock_geom(n, &dx, &dy, &dw, &dh);
-    if (!inr(x, y, dx, dy, dw, dh)) return -2;
-    for (int i = 0; i < n; i++) if (inr(x, y, dock_x(i, dx) - DG / 2, dy, DS + DG, dh)) return it[i];
+    if (y < FH - TBH) return -2;
+    int it[NMAX + TB_PINNED], n = dock_items(it), by = FH - TBH + (TBH - 40) / 2;
+    for (int i = 0; i < n + 2; i++) if (inr(x, y, tb_slot_x(n, i), by, TBS, 40)) return i == 0 ? -10 : i == 1 ? -11 : it[i - 2];
+    if (inr(x, y, tb_tray_x(), by, tb_tray_w(), 40)) return -12;
+    if (inr(x, y, FW - 12 - tb_clock_w(), by, tb_clock_w(), 40)) return -13;
     return -1;
 }
 
-static void draw_widget(void) {
+__attribute__((unused)) static void draw_widget(void) {
     char t[8], d[40]; clock_str(t); date_str(d, 1);
-    ftext(54, 58, t, 0x000000, &F_BIG); /* soft shadow */
-    shade(0, 0, 0, 0, 0, 0);
     ftext(52, 54, t, 0xFFFFFF, &F_BIG);
     ftext(58, 54 + F_BIG.h - 6, d, 0xE2E8F0, &F_MID);
 }
 
-/* launcher (search) */
+/* ================================================================== Start menu
+ * Search box, Pinned apps (or All apps / search results), Recommended files, the user and the power button. */
+static char acct_name[32];
+static int lall, lscroll;
+static const int START_PIN[] = { A_BROWSER, A_FILES, A_EDIT, A_TERM, A_STORE, A_SET, A_CALC, A_PAINT, A_PHOTOS, A_MUSIC,
+    A_DOCS, A_SHEETS, A_SLIDES, A_TODO, A_CAL, A_CLOCK, A_TASK, A_SNIP };
+#define NSTART_PIN (int)(sizeof(START_PIN) / sizeof(START_PIN[0]))
 static int lmatch(int a) {
     if (AI[a].cmd[0] == '_') return 0;                 /* program windows (gfx.c) are not apps to launch */
     if (AI[a].store && !W[a].inst) return 0;
@@ -1156,42 +1218,100 @@ static int lmatch(int a) {
     for (int i = 0; n[i]; i++) { int k = 0; while (k < lqn && n[i + k]) { char x = n[i + k], y = lq[k]; if (x >= 'A' && x <= 'Z') x = (char)(x + 32); if (y >= 'A' && y <= 'Z') y = (char)(y + 32); if (x != y) break; k++; } if (k == lqn) return 1; }
     return 0;
 }
-#define LCOLS 7
-static void launcher_geom(int k, int *x, int *y) { int gw = LCOLS * 112; *x = (FW - gw) / 2 + (k % LCOLS) * 112 + 20; *y = 186 + (k / LCOLS) * 106; }
+static int start_list(int *out) {
+    int n = 0;
+    if (!lqn && !lall) { for (int i = 0; i < NSTART_PIN; i++) if (lmatch(START_PIN[i])) out[n++] = START_PIN[i]; return n; }
+    for (int a = 0; a < NAPP; a++) if (lmatch(a)) out[n++] = a;
+    return n;
+}
+#define LCOLS 6
+#define LCW 100
+#define LCH 88
+static void start_geom(int *x, int *y, int *w, int *h) { *w = 640; *h = 640; if (*h > FH - TBH - 24) *h = FH - TBH - 24; *x = (FW - *w) / 2; *y = FH - TBH - 12 - *h; }
+static int start_rows(void) { int x, y, w, h; start_geom(&x, &y, &w, &h); int avail = h - 90 - 64 - (lqn || lall ? 0 : 150); return avail / LCH < 1 ? 1 : avail / LCH; }
+static void launcher_geom(int k, int *x, int *y) { int sx, sy, sw, sh; start_geom(&sx, &sy, &sw, &sh); int r = k / LCOLS - lscroll; *x = sx + (sw - LCOLS * LCW) / 2 + (k % LCOLS) * LCW; *y = sy + 112 + r * LCH; }
+static int start_visible(int k) { int r = k / LCOLS - lscroll; return r >= 0 && r < start_rows(); }
+static int recent_files(int *out, int max) { int n = 0; for (int i = 0; i < NFILE && n < max; i++) if (FS[i].used && FS[i].name[0] != '.') out[n++] = i; return n; }
 static void draw_launcher(void) {
-    glass(0, 0, FW, FH, 0, 0x05070F, 120, 255);
-    shade(0, 0, FW, FH, 0x000000, 60);
-    int sw = 520, sxx = (FW - sw) / 2;
-    rrect(sxx, 110, sw, 50, 25, 0xFFFFFF, 30); rstroke(sxx, 110, sw, 50, 25, 0xFFFFFF, 70);
-    aadisc(sxx + 30, 133, 8, 0xFFFFFF, 0); rstroke(sxx + 21, 124, 16, 16, 8, C_TXT, 230); tline(sxx + 35, 138, sxx + 41, 144, 2, C_TXT);
-    if (lqn) { lq[lqn] = 0; ftext(sxx + 54, 110 + (50 - F_MID.h) / 2, lq, C_TXT, &F_MID); if ((ticks / 50) % 2 == 0) fill(sxx + 56 + ftw(lq, &F_MID), 122, 2, 26, ACC); }
-    else ftext(sxx + 54, 110 + (50 - F_MID.h) / 2, "Search apps", C_DIM, &F_MID);
-    int k = 0;
-    for (int a = 0; a < NAPP; a++) if (lmatch(a)) {
-        int x, y; launcher_geom(k, &x, &y);
-        if (k == lsel || inr(mx, my, x - 14, y - 10, 100, 110)) rrect(x - 14, y - 10, 100, 112, 18, 0xFFFFFF, k == lsel ? 40 : 22);
-        aicon(a, 2, x, y, 255);
-        ftc(x + 36, y + 78, AI[a].name, C_TXT, &F_SM);
-        k++;
+    int x, y, w, h; start_geom(&x, &y, &w, &h);
+    shadow(x, y, w, h, 12);
+    glass(x, y, w, h, 10, 0x1F2229, 236, 255);
+    rstroke(x, y, w, h, 10, 0xFFFFFF, 34);
+    int sx = x + 32, sw = w - 64;                           /* search box */
+    rrect(sx, y + 28, sw, 38, 19, 0x111317, 230); fill(sx + 19, y + 64, sw - 38, 2, ACC);
+    rstroke(sx + 16, y + 39, 12, 12, 6, C_DIM, 255); tline(sx + 26, y + 49, sx + 30, y + 53, 2, C_DIM);
+    if (lqn) { lq[lqn] = 0; ftext(sx + 42, y + 28 + (38 - F_UI.h) / 2, lq, C_TXT, &F_UI); if ((ticks / 50) % 2 == 0) fill(sx + 43 + ftw(lq, &F_UI), y + 38, 1, 18, C_TXT); }
+    else ftext(sx + 42, y + 28 + (38 - F_UI.h) / 2, "Search for apps, settings and files", C_FAINT, &F_UI);
+    const char *hd = lqn ? "Best matches" : lall ? "All apps" : "Pinned";
+    ftext(x + 52, y + 82, hd, C_TXT, &F_UIB);
+    if (!lqn) { const char *bt = lall ? "< Back" : "All apps >"; int bw = ftw(bt, &F_SM) + 22, bx = x + w - 52 - bw;
+        rrect(bx, y + 78, bw, 24, 4, 0xFFFFFF, inr(mx, my, bx, y + 78, bw, 24) ? 34 : 18); ftc(bx + bw / 2, y + 78 + (24 - F_SM.h) / 2, bt, C_TXT, &F_SM); }
+    int list[NMAX], n = start_list(list);
+    for (int k = 0; k < n; k++) {
+        if (!start_visible(k)) continue;
+        int ax, ay; launcher_geom(k, &ax, &ay);
+        if (k == lsel || inr(mx, my, ax, ay, LCW - 4, LCH - 4)) rrect(ax, ay, LCW - 4, LCH - 4, 6, 0xFFFFFF, k == lsel ? 26 : 16);
+        aicon(list[k], 1, ax + (LCW - 4) / 2 - 25, ay + 6, 255);
+        char nm[16]; scpy(nm, AI[list[k]].name, 15); if (kstrlen(AI[list[k]].name) > 14) { nm[12] = '.'; nm[13] = '.'; nm[14] = 0; }
+        ftc(ax + (LCW - 4) / 2, ay + 62, nm, C_TXT, &F_SM);
     }
-    if (!k) ftc(FW / 2, 240, "No apps found", C_DIM, &F_MID);
-    ftc(FW / 2, FH - 40, "Type to search  -  Enter to open  -  Esc to close", C_FAINT, &F_SM);
+    if (!n) ftc(x + w / 2, y + 170, "No results", C_DIM, &F_UI);
+    int rows = start_rows(), total = (n + LCOLS - 1) / LCOLS;
+    if (total > rows) { int tr = y + 112, th = rows * LCH, kh = th * rows / total, ky = tr + th * lscroll / total; rrect(x + w - 14, tr, 4, th, 2, 0xFFFFFF, 20); rrect(x + w - 14, ky, 4, kh, 2, 0xFFFFFF, 90); }
+    if (!lqn && !lall) {                                     /* Recommended */
+        int ry = y + 112 + rows * LCH + 8;
+        ftext(x + 52, ry, "Recommended", C_TXT, &F_UIB);
+        int fi[4], nf = recent_files(fi, 4);
+        for (int i = 0; i < nf; i++) {
+            int cx = x + 40 + (i % 2) * ((w - 80) / 2), cy = ry + 30 + (i / 2) * 50;
+            if (inr(mx, my, cx, cy, (w - 80) / 2 - 8, 44)) rrect(cx, cy, (w - 80) / 2 - 8, 44, 6, 0xFFFFFF, 16);
+            aicon(A_EDIT, 0, cx + 10, cy + 11, 255);
+            ftext(cx + 44, cy + 6, FS[fi[i]].name, C_TXT, &F_SM); ftext(cx + 44, cy + 24, "Document", C_FAINT, &F_SM);
+        }
+        if (!nf) ftext(x + 52, ry + 34, "Files you create will show up here.", C_DIM, &F_SM);
+    }
+    int fy = y + h - 64;                                     /* user + power */
+    fill(x + 1, fy, w - 2, 1, 0x30333A); shade(x + 1, fy + 1, w - 2, 62, 0x000000, 50);
+    int ux = x + 40, uy = fy + 12;
+    if (inr(mx, my, ux - 8, uy, 200, 40)) rrect(ux - 8, uy, 200, 40, 6, 0xFFFFFF, 16);
+    aadisc(ux + 14, uy + 20, 14, ACC, 255);
+    char ini[2] = { acct_name[0] ? acct_name[0] : 'T', 0 }; if (ini[0] >= 'a' && ini[0] <= 'z') ini[0] = (char)(ini[0] - 32);
+    ftc(ux + 14, uy + 20 - F_UIB.h / 2, ini, 0x0B0F14, &F_UIB);
+    ftext(ux + 38, uy + (40 - F_UI.h) / 2, acct_name[0] ? acct_name : "Tenketsu", C_TXT, &F_UI);
+    int px = x + w - 40 - 40;
+    if (inr(mx, my, px, uy, 40, 40)) rrect(px, uy, 40, 40, 6, 0xFFFFFF, 16);
+    rstroke(px + 11, uy + 11, 18, 18, 9, C_TXT, 255); fill(px + 16, uy + 9, 8, 6, 0x24272D); fill(px + 19, uy + 8, 2, 11, C_TXT);
 }
-static int launcher_nth(int n) { int k = 0; for (int a = 0; a < NAPP; a++) if (lmatch(a)) { if (k == n) return a; k++; } return -1; }
+static int launcher_nth(int k) { int list[NMAX], n = start_list(list); return k >= 0 && k < n ? list[k] : -1; }
+static void start_follow(void) { int r = lsel / LCOLS, rows = start_rows(); if (r < lscroll) lscroll = r; if (r >= lscroll + rows) lscroll = r - rows + 1; }
 static void launcher_key(char c) {
-    if (c == 27) { launcher = 0; return; }
+    if (c == 27) { if (lqn || lall) { lqn = 0; lall = 0; lsel = 0; lscroll = 0; } else launcher = 0; return; }
     if (c == '\n') { int a = launcher_nth(lsel); if (a >= 0) { open_app(a); launcher = 0; } return; }
-    if (c == '\b') { if (lqn) lqn--; lsel = 0; return; }
-    if (c == K_RIGHT) { if (launcher_nth(lsel + 1) >= 0) lsel++; return; }
-    if (c == K_LEFT) { if (lsel) lsel--; return; }
-    if (c == K_DOWN) { if (launcher_nth(lsel + LCOLS) >= 0) lsel += LCOLS; return; }
-    if (c == K_UP) { if (lsel >= LCOLS) lsel -= LCOLS; return; }
-    if (c >= ' ' && c < 127 && lqn < 20) { lq[lqn++] = c; lsel = 0; }
+    if (c == '\b') { if (lqn) lqn--; lsel = 0; lscroll = 0; return; }
+    if (c == K_RIGHT) { if (launcher_nth(lsel + 1) >= 0) lsel++; start_follow(); return; }
+    if (c == K_LEFT) { if (lsel) lsel--; start_follow(); return; }
+    if (c == K_DOWN) { if (launcher_nth(lsel + LCOLS) >= 0) lsel += LCOLS; start_follow(); return; }
+    if (c == K_UP) { if (lsel >= LCOLS) lsel -= LCOLS; start_follow(); return; }
+    if (c >= ' ' && c < 127 && lqn < 20) { lq[lqn++] = c; lsel = 0; lscroll = 0; }
 }
+static void start_open(void) { launcher = 1; lqn = 0; lsel = 0; lall = 0; lscroll = 0; }
+static void start_scroll(int z) { int list[NMAX], n = start_list(list), total = (n + LCOLS - 1) / LCOLS, rows = start_rows(); lscroll += z; if (lscroll > total - rows) lscroll = total - rows; if (lscroll < 0) lscroll = 0; }
+static int start_power_click(void);
 static void launcher_click(int x, int y) {
-    int k = 0;
-    for (int a = 0; a < NAPP; a++) if (lmatch(a)) { int ax, ay; launcher_geom(k, &ax, &ay); if (inr(x, y, ax - 14, ay - 10, 100, 112)) { open_app(a); launcher = 0; return; } k++; }
-    if (!inr(x, y, (FW - 520) / 2, 110, 520, 50)) launcher = 0;
+    int sx, sy, sw, sh; start_geom(&sx, &sy, &sw, &sh);
+    if (!inr(x, y, sx, sy, sw, sh)) { launcher = 0; return; }
+    if (!lqn) { const char *bt = lall ? "< Back" : "All apps >"; int bw = ftw(bt, &F_SM) + 22, bx = sx + sw - 52 - bw;
+        if (inr(x, y, bx, sy + 78, bw, 24)) { lall = !lall; lsel = 0; lscroll = 0; return; } }
+    int list[NMAX], n = start_list(list);
+    for (int k = 0; k < n; k++) { if (!start_visible(k)) continue; int ax, ay; launcher_geom(k, &ax, &ay); if (inr(x, y, ax, ay, LCW - 4, LCH - 4)) { open_app(list[k]); launcher = 0; return; } }
+    if (!lqn && !lall) {
+        int ry = sy + 112 + start_rows() * LCH + 8, fi[4], nf = recent_files(fi, 4);
+        for (int i = 0; i < nf; i++) { int cx = sx + 40 + (i % 2) * ((sw - 80) / 2), cy = ry + 30 + (i / 2) * 50;
+            if (inr(x, y, cx, cy, (sw - 80) / 2 - 8, 44)) { edit_load(fi[i]); open_app(A_EDIT); launcher = 0; return; } }
+    }
+    int fy = sy + sh - 64, uy = fy + 12;
+    if (inr(x, y, sx + sw - 80, uy, 40, 40)) { launcher = 0; start_power_click(); return; }
+    if (inr(x, y, sx + 32, uy, 200, 40)) { launcher = 0; open_app(A_SET); return; }
 }
 
 /* ================================================================== user accounts
@@ -1557,6 +1677,7 @@ static void draw_toast(void) {
 
 #include "shell_ui.c"
 #include "shell_ui2.c"
+static int start_power_click(void) { ui_qs_open = ui_nc_open = 0; ui_power_open = 1; return 1; }
 #include "extE.c"
 #include "extF.c"
 static void stu_open(void) { }
@@ -1571,13 +1692,13 @@ static int alttab_ids[NMAX], alttab_n;
 static void snap_top(int where) {
     int a = top_app(); if (a < 0) return; Win *w = &W[a];
     if (where == 0) { w->x = 6; w->y = TOPH + 6; } else if (where == 1) { w->x = FW - w->w - 6; w->y = TOPH + 6; }
-    else if (where == 2) { w->x = (FW - w->w) / 2; w->y = TOPH + (FH - TOPH - 96 - w->h) / 2; if (w->y < TOPH + 4) w->y = TOPH + 4; }
+    else if (where == 2) { w->x = (FW - w->w) / 2; w->y = TOPH + (FH - TOPH - TBH - 8 - w->h) / 2; if (w->y < TOPH + 4) w->y = TOPH + 4; }
     else w->min = 1;
 }
 static void handle_shortcut(int sc) {
     if (locked) { if (sc == SC_WIN && !acct_has_pw) unlock(); return; }
     switch (sc) {
-    case SC_WIN: panels_close(); launcher = !launcher; lqn = 0; lsel = 0; break;
+    case SC_WIN: panels_close(); if (launcher) launcher = 0; else start_open(); break;
     case SC_WIN_D: show_desktop(); break;
     case SC_WIN_E: open_app(A_FILES); break;
     case SC_WIN_L: lock_now(); break;
@@ -1611,32 +1732,30 @@ static void unlock(void) { if (!unlocking && locked) { unlocking = 1; unlock_t =
 static void on_press(int x, int y) {
     fx_click_ripple(x, y);
     if (locked) { if (!acct_has_pw) unlock(); return; }
-    if (x >= FW - 6 && y >= FH - 90) { show_desktop(); return; }          /* show-desktop sliver, bottom-right corner */
+    if (x >= FW - 8 && y >= FH - TBH) { show_desktop(); return; }          /* show-desktop sliver, bottom-right corner */
     if (ui_power_open) { if (!ui_power_click(x, y)) ui_power_open = 0; return; }
     if (ux_osk_open && ux_osk_click(x, y)) return;
-    if (ui_qs_open) { if (ui_qs_click(x, y)) return; ui_qs_open = 0; if (y < TOPH) return; }
+    if (ui_qs_open) { if (ui_qs_click(x, y)) return; ui_qs_open = 0; if (dock_hit(x, y) == -12) return; }
     if (ui_ctx_open) { int u = ui_ctx_click(x, y); ui_ctx_open = 0; if (u) return; }
     if (ui_emo_open) { if (ui_emo_click(x, y)) return; ui_emo_open = 0; }
     if (ui_clip_open) { if (ui_clip_click(x, y)) return; ui_clip_open = 0; }
-    if (ui_nc_open) { if (ui_nc_click(x, y)) return; ui_nc_open = 0; if (y < TOPH) return; }
-    if (launcher) { launcher_click(x, y); return; }
-    if (slides_present && W[A_SLIDES].open) { raise_app(A_SLIDES); app_mouse(A_SLIDES, x - W[A_SLIDES].x - 1, y - W[A_SLIDES].y - TITLEH - 1, 1, W[A_SLIDES].w - 2, W[A_SLIDES].h - TITLEH - 2); return; }
-    if (y < TOPH) {
-        if (x < 132) { launcher = 1; lqn = 0; lsel = 0; }
-        else if (x > FW - 130) ui_nc_open = !ui_nc_open;
-        else if (x > FW - 340) ui_qs_open = !ui_qs_open;
+    if (ui_nc_open) { if (ui_nc_click(x, y)) return; ui_nc_open = 0; if (dock_hit(x, y) == -13) return; }
+    if (launcher) { if (y >= FH - TBH && dock_hit(x, y) == -10) { launcher = 0; return; } if (y < FH - TBH) { launcher_click(x, y); return; } launcher = 0; }
+    if (y >= FH - TBH) {                                                  /* taskbar */
+        int d = dock_hit(x, y);
+        if (d == -10 || d == -11) start_open();
+        else if (d == -12) { ui_nc_open = 0; ui_qs_open = !ui_qs_open; }
+        else if (d == -13) { ui_qs_open = 0; ui_nc_open = !ui_nc_open; }
+        else if (d >= 0) { if (W[d].open && top_app() == d && !W[d].min) W[d].min = 1; else open_app(d); }
         return;
     }
+    if (slides_present && W[A_SLIDES].open) { raise_app(A_SLIDES); app_mouse(A_SLIDES, x - W[A_SLIDES].x - 1, y - W[A_SLIDES].y - TITLEH - 1, 1, W[A_SLIDES].w - 2, W[A_SLIDES].h - TITLEH - 2); return; }
     for (int i = NZ - 1; i >= 0; i--) {
         int a = Z[i]; Win *w = &W[a];
         if (w->min || !inr(x, y, w->x, w->y, w->w, w->h)) continue;
         raise_app(a);
         if (y < w->y + TITLEH) {
-            for (int k = 0; k < 3; k++) if (inr(x, y, w->x + 22 + k * 22 - 9, w->y + 11, 18, 18)) {
-                if (k == 0) close_app(a); else if (k == 1) w->min = 1;
-                else toggle_max(a);
-                return;
-            }
+            { int k = cap_hit(w, x, y); if (k >= 0) { if (k == 0) close_app(a); else if (k == 1) w->min = 1; else toggle_max(a); return; } }
             static uint32_t lt_t; static int lt_a = -1;
             if (lt_a == a && ticks - lt_t < 40) { toggle_max(a); lt_a = -1; return; }
             lt_a = a; lt_t = ticks;
@@ -1647,8 +1766,6 @@ static void on_press(int x, int y) {
         cap_app = a; app_mouse(a, x - w->x - 1, y - w->y - TITLEH - 1, 1, w->w - 2, w->h - TITLEH - 2);
         return;
     }
-    int d = dock_hit(x, y);
-    if (d >= 0) { if (W[d].open && top_app() == d) W[d].min = 1; else open_app(d); return; }
 }
 static void on_right(int x, int y) {
     if (locked || launcher) return;
@@ -1660,7 +1777,7 @@ static void on_right(int x, int y) {
         if (y >= w->y + TITLEH) app_mouse(a, x - w->x - 1, y - w->y - TITLEH - 1, 4, w->w - 2, w->h - TITLEH - 2);
         return;
     }
-    if (y > TOPH && dock_hit(x, y) == -2) ui_ctx_show(x, y);
+    if (y < FH - TBH) ui_ctx_show(x, y);
 }
 static void on_drag(int x, int y) {
     if (rsz_app >= 0) { Win *w = &W[rsz_app]; int nw = x - w->x, nh = y - w->y; if (nw < 380) nw = 380; if (nh < 260) nh = 260; if (w->x + nw > FW) nw = FW - w->x; if (w->y + nh > FH - 8) nh = FH - 8 - w->y; w->w = nw; w->h = nh; return; }
@@ -1800,6 +1917,7 @@ static void desktop(void) {
     WALLS[2] = (const uint32_t *)_binary_wall2_raw_start; BLURS[2] = (const uint32_t *)_binary_wall2b_raw_start;
     WALLS[3] = (const uint32_t *)_binary_wall3_raw_start; BLURS[3] = (const uint32_t *)_binary_wall3b_raw_start;
     set_wallpaper(0);
+    bloom_wallpaper();                                /* default: Bloom, drawn at the screen's own size */
     bb = kmalloc((uint32_t)(FW * FH * 4)); tgt = bb;
     ext_register(EXT_EXTRA, (int)(sizeof(EXT_EXTRA) / sizeof(EXT_EXTRA[0])));
     ext_register(EXT_SYS, 1);
@@ -1848,6 +1966,7 @@ static void desktop(void) {
         if (prev_l && (mbtn & 1) && mmoved) on_drag(mx, my);
         if (mwheel) {
             int z = mwheel; mwheel = 0;
+            if (launcher) { start_scroll(z > 0 ? 1 : -1); z = 0; }
             for (int i = NZ - 1; i >= 0; i--) {
                 int a = Z[i]; Win *w = &W[a];
                 if (w->min || !inr(mx, my, w->x, w->y, w->w, w->h)) continue;
@@ -1873,11 +1992,9 @@ static void desktop(void) {
             else if (locked && !unlocking) draw_lock(0);
             else {
                 cpy32(bb, wallp, (uint32_t)(FW * FH));
-                draw_widget();
                 for (int i = 0; i < NZ; i++) if (!W[Z[i]].min && !(Z[i] == A_SNIP && snap_wait)) draw_window(Z[i]);
                 fx_draw_window_anims();
                 draw_dock();
-                draw_topbar();
                 draw_toast();
                 if (ui_qs_open) ui_qs_draw();
                 if (ui_ctx_open) ui_ctx_draw();

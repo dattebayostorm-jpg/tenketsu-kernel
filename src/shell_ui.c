@@ -91,7 +91,7 @@ static void ui_draw_cal(int x, int y, int w, int h, int year, int month, int tod
 static void ui_qs_geom(int *x, int *y, int *w, int *h) {
     *w = 340; *h = 360;
     *x = FW - *w - 14;
-    *y = TOPH + 12;
+    *y = FH - TBH - 12 - *h;
 }
 
 static void ui_qs_tile(int x, int y, int w, int h, const char *label, int on, int hov) {
@@ -590,10 +590,10 @@ static int ui_clip_click(int x, int y) {
 /* ================================================================== 7. Notification centre + calendar */
 static void ui_nc_geom(int *x, int *y, int *w, int *h) {
     *w = 340;
-    *h = FH - TOPH - 24;
+    *h = FH - TBH - 24;
     if (*h > 620) *h = 620;
     *x = FW - *w - 12;
-    *y = TOPH + 10;
+    *y = FH - TBH - 12 - *h;
 }
 
 static void ui_nc_draw(void) {
