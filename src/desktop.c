@@ -952,7 +952,8 @@ static void app_tick(int a) {
 }
 
 /* ================================================================== window manager */
-static void raise_app(int a) { int k = -1; for (int i = 0; i < NZ; i++) if (Z[i] == a) k = i; if (k < 0) return; for (int i = k; i < NZ - 1; i++) Z[i] = Z[i + 1]; Z[NZ - 1] = a; W[a].min = 0; }
+static void vd_goto(int d);                                                                /* w11_vdesk.c */
+static void raise_app(int a) { int k = -1; for (int i = 0; i < NZ; i++) if (Z[i] == a) k = i; if (k < 0) return; for (int i = k; i < NZ - 1; i++) Z[i] = Z[i + 1]; Z[NZ - 1] = a; W[a].min = 0; if (W[a].vd != vd_cur) vd_goto(W[a].vd); }
 static void win_geometry(int a) {
     int cw = AI[a].cw, ch = AI[a].ch;
     if (a == A_TERM) { cw = TCOLS * mono_w() + 40; ch = TROWS * F_MONO.h + 34; }

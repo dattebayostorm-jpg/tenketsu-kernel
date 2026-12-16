@@ -340,7 +340,7 @@ static int ui_alttab_list(int *out) {
     int n = 0, i;
     for (i = NZ - 1; i >= 0; i--) {
         int a = Z[i];
-        if (W[a].open) out[n++] = a;
+        if (W[a].open && W[a].vd == vd_cur) out[n++] = a;      /* this desktop only */
     }
     return n;
 }
