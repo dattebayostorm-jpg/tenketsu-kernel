@@ -1843,6 +1843,7 @@ static void on_release(int x, int y) {
 #include "hda.c"
 #include "hdamic.c"
 #include "fat.c"
+#include "diag.c"
 #include "linuxfs.c"
 #include "win32.c"
 #include "runfile.c"
@@ -1876,6 +1877,7 @@ static int shell_home_ok(const char *name, int need) {
 }
 /* ================================================================== terminal extras: files + open */
 static int term_extra(char *line) {
+    if (diag_cmd(line)) return 1;
     if (install_cmd(line)) return 1;
     if (acct_cmd(line)) return 1;
     if (tasks_cmd(line)) return 1;
@@ -1922,6 +1924,10 @@ static void panic_screen(const char *msg, uint32_t err) {
         ftext(80, 120, "Tenketsu OS stopped to protect your computer.", 0xFFFFFF, &F_TITLE);
         ftext(80, 170, msg, 0xFCA5A5, &F_MID);
         char b[16]; num_str(err, b); ftext(80, 220, "error code", C_DIM, &F_UI); ftext(170, 220, b, 0xFFFFFF, &F_UIB);
+        ftext(80, 270, "Saving a crash report to the USB stick...", C_DIM, &F_UI);
+        int r = diag_panic_save();
+        fill(80, 270, FW - 160, 30, 0x1E0B14);
+        ftext(80, 270, r == 0 ? "A crash report was saved to the USB stick: tenketsu/bootlog.txt - please send it to us." : "Could not save a crash report (no Tenketsu boot stick).", C_DIM, &F_UI);
         return;
     }
     set_color(WHITE, RED); puts("\n Tenketsu OS stopped: "); puts(msg); puts(" (error "); puthex(err); puts(") \n");
@@ -1943,6 +1949,7 @@ static void desktop(void) {
     hda_init();                                       /* HD Audio: real speakers */
     hda_mic_init();                                   /* ... and the microphone */
     cpu_detect();
+    diag_boot();                                      /* hardware list + boot log -> tenketsu/bootlog.txt on the boot stick */
     WALLS[0] = (const uint32_t *)_binary_wall0_raw_start; BLURS[0] = (const uint32_t *)_binary_wall0b_raw_start;
     WALLS[1] = (const uint32_t *)_binary_wall1_raw_start; BLURS[1] = (const uint32_t *)_binary_wall1b_raw_start;
     WALLS[2] = (const uint32_t *)_binary_wall2_raw_start; BLURS[2] = (const uint32_t *)_binary_wall2b_raw_start;
@@ -2015,7 +2022,7 @@ static void desktop(void) {
         stor_tick();
         if (unlocking && ticks - unlock_t >= 30) {
             unlocking = 0; locked = 0;
-            static int first = 1; if (first) { first = 0; notify("Welcome to Tenketsu OS", "Everything on screen is written from scratch."); }
+            static int first = 1; if (first) { first = 0; notify("Welcome to Tenketsu OS", "Everything on screen is written from scratch."); dbg("signed in\n"); diag_save(); }
             for (int i = 0; i < n_startup; i++) open_app(startup_apps[i]);
         }
         if (ticks - fps_t >= 100) { fps = frames; frames = 0; fps_t = ticks; for (int i = 0; i < 59; i++) fps_hist[i] = fps_hist[i + 1]; fps_hist[59] = fps; }
