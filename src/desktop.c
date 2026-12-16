@@ -280,10 +280,20 @@ static AppInfo AI[NMAX] = {
     { "Backup", "backup", "Snapshots of your files", 520, 420, 0 },
     { "Timer & Alarms", "timer", "Timers, alarms and focus sessions", 440, 420, 0 },
 };
-typedef struct { int x, y, w, h, open, min, inst, max, sx, sy, sw, sh; } Win;
+typedef struct { int x, y, w, h, open, min, inst, max, sx, sy, sw, sh, vd; } Win;   /* vd = virtual desktop */
+static int vd_cur;                                        /* the virtual desktop on screen (w11_vdesk.c) */
+/* Windows 11 shell modules (each in its own file, included after shell_ui2.c). Hooks the core calls: */
+static void snap_draw(void); static int snap_click(int x, int y); static void snap_drag(int a, int x, int y);
+static int snap_release(int a, int x, int y); static int snap_shortcut(int sc);                       /* w11_snap.c */
+static int vd_open; static void vd_draw(void); static int vd_click(int x, int y); static int vd_key(char c);
+static int vd_shortcut(int sc); static void vd_toggle(void); static void vd_close(void);              /* w11_vdesk.c */
+static void wg_draw(void); static int wg_click(int x, int y); static int wg_key(char c); static int wg_shortcut(int sc);
+static void wg_close_all(void); static int wg_any_open(void);
+static void wg_taskbar_draw(int x, int y, int w, int h); static int wg_taskbar_w(void); static void wg_taskbar_click(void); /* w11_widgets.c */
 static Win W[NMAX];
 static int Z[NMAX], NZ;
-static int top_app(void) { for (int i = NZ - 1; i >= 0; i--) if (!W[Z[i]].min) return Z[i]; return -1; }
+static int win_shown(int a) { return W[a].open && !W[a].min && W[a].vd == vd_cur; }
+static int top_app(void) { for (int i = NZ - 1; i >= 0; i--) if (win_shown(Z[i])) return Z[i]; return -1; }
 
 
 /* ---------------------------------------------------------------- app icons: built-in art, or generated for plug-in apps */
@@ -956,7 +966,7 @@ static void open_app(int a) {
     if (AI[a].store && !W[a].inst) { a = A_STORE; }
     if (W[a].open) { raise_app(a); return; }
     if (!W[a].w) win_geometry(a);
-    W[a].open = 1; W[a].min = 0; Z[NZ++] = a; app_open_cb(a);
+    W[a].open = 1; W[a].min = 0; W[a].vd = vd_cur; Z[NZ++] = a; app_open_cb(a);
     fx_window_open(W[a].x, W[a].y, W[a].w, W[a].h);
 }
 static void close_app(int a) {
@@ -1138,13 +1148,14 @@ static const int PINNED[TB_PINNED] = { A_FILES, A_BROWSER, A_TERM, A_EDIT, A_STO
 static int dock_items(int *out) {
     int n = 0;
     for (int i = 0; i < TB_PINNED; i++) out[n++] = PINNED[i];
-    for (int a = 0; a < NAPP; a++) if (W[a].open) { int p = 0; for (int i = 0; i < TB_PINNED; i++) if (PINNED[i] == a) p = 1; if (!p) out[n++] = a; }
+    for (int a = 0; a < NAPP; a++) if (W[a].open && W[a].vd == vd_cur) { int p = 0; for (int i = 0; i < TB_PINNED; i++) if (PINNED[i] == a) p = 1; if (!p) out[n++] = a; }
     return n;
 }
 #define TBS 44                                            /* taskbar button size */
 #define TBG 4
-static int tb_x0(int n) { int slots = n + 2; return (FW - (slots * TBS + (slots - 1) * TBG)) / 2; }   /* +2 = Start, Search */
-static int tb_slot_x(int n, int i) { return tb_x0(n) + i * (TBS + TBG); }                            /* i: 0 Start, 1 Search, 2.. apps */
+static int tb_x0(int n) { int slots = n + 3; return (FW - (slots * TBS + (slots - 1) * TBG)) / 2; }   /* +3 = Start, Search, Task View */
+static int tb_slot_x(int n, int i) { return tb_x0(n) + i * (TBS + TBG); }                            /* i: 0 Start, 1 Search, 2 Task View, 3.. apps */
+#define TB_FIXED 3
 static int tb_clock_w(void) { return 92; }
 static int tb_tray_w(void) { return 96; }
 static int tb_tray_x(void) { return FW - 12 - tb_clock_w() - 4 - tb_tray_w(); }
@@ -1159,20 +1170,22 @@ static void draw_dock(void) {                              /* the taskbar */
     glass(0, ty, FW, TBH, 0, 0x16181D, 205, 255);
     shade(0, ty, FW, 1, 0xFFFFFF, 30);
     int it[NMAX + TB_PINNED], n = dock_items(it), by = ty + (TBH - 40) / 2, hv = -1;
-    for (int i = 0; i < n + 2; i++) { int bx = tb_slot_x(n, i); if (inr(mx, my, bx, by, TBS, 40)) hv = i; }
-    for (int i = 0; i < n + 2; i++) {
+    if (wg_taskbar_w() > 0) wg_taskbar_draw(8, by, wg_taskbar_w(), 40);   /* Widgets button (weather), far left */
+    for (int i = 0; i < n + TB_FIXED; i++) { int bx = tb_slot_x(n, i); if (inr(mx, my, bx, by, TBS, 40)) hv = i; }
+    for (int i = 0; i < n + TB_FIXED; i++) {
         int bx = tb_slot_x(n, i), cx = bx + TBS / 2, cy = by + 20;
-        int act = (i == 0 && launcher) || (i >= 2 && top_app() == it[i - 2] && !launcher);
+        int act = (i == 0 && launcher) || (i == 2 && vd_open) || (i >= TB_FIXED && top_app() == it[i - TB_FIXED] && !launcher);
         if (i == hv || act) rrect(bx, by, TBS, 40, 6, 0xFFFFFF, act ? 26 : 18);
         if (i == 0) blit(&IMG_LOGO18, cx - 9, cy - 9, 255);
         else if (i == 1) { rstroke(cx - 8, cy - 8, 12, 12, 6, C_TXT, 255); tline(cx + 2, cy + 2, cx + 7, cy + 7, 2, C_TXT); }
+        else if (i == 2) { rstroke(cx - 9, cy - 7, 12, 10, 2, C_TXT, 255); fill(cx - 3, cy - 3, 12, 10, 0x1E2026); rstroke(cx - 3, cy - 3, 12, 10, 2, C_TXT, 255); }  /* Task View */
         else {
-            int a = it[i - 2]; aicon(a, 0, cx - 11, cy - 13, 255);
+            int a = it[i - TB_FIXED]; aicon(a, 0, cx - 11, cy - 13, 255);
             if (W[a].open) { int f = top_app() == a && !W[a].min, pw = f ? 16 : 6; rrect(cx - pw / 2, by + 36, pw, 3, 1, f ? ACC : 0x9CA3AF, 255); }
         }
     }
     if (hv >= 0 && !launcher) {                             /* tooltip above the hovered button */
-        const char *nm = hv == 0 ? "Start" : hv == 1 ? "Search" : AI[it[hv - 2]].name;
+        const char *nm = hv == 0 ? "Start" : hv == 1 ? "Search" : hv == 2 ? "Task View" : AI[it[hv - TB_FIXED]].name;
         int tw = ftw(nm, &F_SM) + 20, tx = tb_slot_x(n, hv) + TBS / 2 - tw / 2, tyy = ty - 34;
         rrect(tx, tyy, tw, 26, 6, 0x2B2E35, 245); rstroke(tx, tyy, tw, 26, 6, 0xFFFFFF, 30);
         ftc(tx + tw / 2, tyy + (26 - F_SM.h) / 2, nm, C_TXT, &F_SM);
@@ -1187,11 +1200,12 @@ static void draw_dock(void) {                              /* the taskbar */
     ftr(clx + tb_clock_w() - 10, by + 3, t, C_TXT, &F_SM); ftr(clx + tb_clock_w() - 10, by + 21, d, C_TXT, &F_SM);
     shade(FW - 6, ty + 10, 1, TBH - 20, 0xFFFFFF, 40);      /* show-desktop sliver */
 }
-/* where a press on the taskbar lands: -10 Start, -11 Search, -12 tray, -13 clock, app index, -1 empty, -2 not taskbar */
+/* where a press on the taskbar lands: -10 Start, -11 Search, -12 tray, -13 clock, -14 Task View, -15 Widgets, app index, -1 empty, -2 not taskbar */
 static int dock_hit(int x, int y) {
     if (y < FH - TBH) return -2;
     int it[NMAX + TB_PINNED], n = dock_items(it), by = FH - TBH + (TBH - 40) / 2;
-    for (int i = 0; i < n + 2; i++) if (inr(x, y, tb_slot_x(n, i), by, TBS, 40)) return i == 0 ? -10 : i == 1 ? -11 : it[i - 2];
+    for (int i = 0; i < n + TB_FIXED; i++) if (inr(x, y, tb_slot_x(n, i), by, TBS, 40)) return i == 0 ? -10 : i == 1 ? -11 : i == 2 ? -14 : it[i - TB_FIXED];
+    if (wg_taskbar_w() > 0 && inr(x, y, 8, by, wg_taskbar_w(), 40)) return -15;
     if (inr(x, y, tb_tray_x(), by, tb_tray_w(), 40)) return -12;
     if (inr(x, y, FW - 12 - tb_clock_w(), by, tb_clock_w(), 40)) return -13;
     return -1;
@@ -1677,6 +1691,9 @@ static void draw_toast(void) {
 
 #include "shell_ui.c"
 #include "shell_ui2.c"
+#include "w11_snap.c"
+#include "w11_vdesk.c"
+#include "w11_widgets.c"
 static int start_power_click(void) { ui_qs_open = ui_nc_open = 0; ui_power_open = 1; return 1; }
 #include "extE.c"
 #include "extF.c"
@@ -1687,7 +1704,7 @@ static void stu_key(char c) { (void)c; }
 static void stu_tick(void) { }
 static const ExtApp EXT_SYS[] = { { "Startup Apps", "startup", "Apps that open when you sign in", 460, 440, 0, 0x34D399, 0x0F766E, "On", stu_open, stu_draw, stu_mouse, stu_key, stu_tick } };
 static int panels_open(void) { return ui_qs_open || ui_power_open || ui_ctx_open || ui_emo_open || ui_clip_open || ui_nc_open || ux_osk_open; }
-static void panels_close(void) { ui_qs_open = ui_power_open = ui_ctx_open = ui_emo_open = ui_clip_open = ui_nc_open = 0; }
+static void panels_close(void) { ui_qs_open = ui_power_open = ui_ctx_open = ui_emo_open = ui_clip_open = ui_nc_open = 0; wg_close_all(); vd_close(); }
 static int alttab_ids[NMAX], alttab_n;
 static void snap_top(int where) {
     int a = top_app(); if (a < 0) return; Win *w = &W[a];
@@ -1697,7 +1714,14 @@ static void snap_top(int where) {
 }
 static void handle_shortcut(int sc) {
     if (locked) { if (sc == SC_WIN && !acct_has_pw) unlock(); return; }
+    if (snap_shortcut(sc) || vd_shortcut(sc) || wg_shortcut(sc)) return;
+    if (sc >= SC_WIN_1 && sc <= SC_WIN_9) {                                  /* Win+1..9: the n-th taskbar app */
+        int it[NMAX + TB_PINNED], n = dock_items(it), k = sc - SC_WIN_1;
+        if (k < n) { int a = it[k]; if (W[a].open && top_app() == a) W[a].min = 1; else open_app(a); }
+        return;
+    }
     switch (sc) {
+    case SC_WIN_S: panels_close(); start_open(); break;
     case SC_WIN: panels_close(); if (launcher) launcher = 0; else start_open(); break;
     case SC_WIN_D: show_desktop(); break;
     case SC_WIN_E: open_app(A_FILES); break;
@@ -1733,6 +1757,9 @@ static void on_press(int x, int y) {
     fx_click_ripple(x, y);
     if (locked) { if (!acct_has_pw) unlock(); return; }
     if (x >= FW - 8 && y >= FH - TBH) { show_desktop(); return; }          /* show-desktop sliver, bottom-right corner */
+    if (vd_open && y < FH - TBH) { vd_click(x, y); return; }                 /* Task View covers the desktop */
+    if (wg_any_open() && wg_click(x, y)) return;                             /* Widgets / Run / Win+X */
+    if (snap_click(x, y)) return;                                            /* snap layouts flyout */
     if (ui_power_open) { if (!ui_power_click(x, y)) ui_power_open = 0; return; }
     if (ux_osk_open && ux_osk_click(x, y)) return;
     if (ui_qs_open) { if (ui_qs_click(x, y)) return; ui_qs_open = 0; if (dock_hit(x, y) == -12) return; }
@@ -1746,13 +1773,15 @@ static void on_press(int x, int y) {
         if (d == -10 || d == -11) start_open();
         else if (d == -12) { ui_nc_open = 0; ui_qs_open = !ui_qs_open; }
         else if (d == -13) { ui_qs_open = 0; ui_nc_open = !ui_nc_open; }
+        else if (d == -14) vd_toggle();
+        else if (d == -15) wg_taskbar_click();
         else if (d >= 0) { if (W[d].open && top_app() == d && !W[d].min) W[d].min = 1; else open_app(d); }
         return;
     }
     if (slides_present && W[A_SLIDES].open) { raise_app(A_SLIDES); app_mouse(A_SLIDES, x - W[A_SLIDES].x - 1, y - W[A_SLIDES].y - TITLEH - 1, 1, W[A_SLIDES].w - 2, W[A_SLIDES].h - TITLEH - 2); return; }
     for (int i = NZ - 1; i >= 0; i--) {
         int a = Z[i]; Win *w = &W[a];
-        if (w->min || !inr(x, y, w->x, w->y, w->w, w->h)) continue;
+        if (!win_shown(a) || !inr(x, y, w->x, w->y, w->w, w->h)) continue;
         raise_app(a);
         if (y < w->y + TITLEH) {
             { int k = cap_hit(w, x, y); if (k >= 0) { if (k == 0) close_app(a); else if (k == 1) w->min = 1; else toggle_max(a); return; } }
@@ -1772,7 +1801,7 @@ static void on_right(int x, int y) {
     if (panels_open()) panels_close();
     for (int i = NZ - 1; i >= 0; i--) {
         int a = Z[i]; Win *w = &W[a];
-        if (w->min || !inr(x, y, w->x, w->y, w->w, w->h)) continue;
+        if (!win_shown(a) || !inr(x, y, w->x, w->y, w->w, w->h)) continue;
         raise_app(a);
         if (y >= w->y + TITLEH) app_mouse(a, x - w->x - 1, y - w->y - TITLEH - 1, 4, w->w - 2, w->h - TITLEH - 2);
         return;
@@ -1793,10 +1822,12 @@ static void on_drag(int x, int y) {
         if (ny < TOPH) ny = TOPH; if (ny > FH - 60) ny = FH - 60;
         if (nx < -W[drag_app].w + 80) nx = -W[drag_app].w + 80; if (nx > FW - 80) nx = FW - 80;
         W[drag_app].x = nx; W[drag_app].y = ny;
+        snap_drag(drag_app, x, y);
     } else if (cap_app >= 0 && W[cap_app].open) { Win *w = &W[cap_app]; app_mouse(cap_app, x - w->x - 1, y - w->y - TITLEH - 1, 2, w->w - 2, w->h - TITLEH - 2); }
 }
 static void on_release(int x, int y) {
     if (cap_app >= 0 && W[cap_app].open) { Win *w = &W[cap_app]; app_mouse(cap_app, x - w->x - 1, y - w->y - TITLEH - 1, 3, w->w - 2, w->h - TITLEH - 2); }
+    if (drag_app >= 0) snap_release(drag_app, x, y);
     drag_app = -1; cap_app = -1; rsz_app = -1;
 }
 
@@ -1952,6 +1983,8 @@ static void desktop(void) {
             char c = kbuf[ktail++];
             if (locked) { if (!unlocking) lock_key(c); continue; }
             if (c == 27 && (panels_open() || alttab)) { panels_close(); ux_osk_open = 0; alttab = 0; continue; }
+            if (vd_open && vd_key(c)) continue;
+            if (wg_any_open() && wg_key(c)) continue;
             if (launcher) { launcher_key(c); continue; }
             int a = top_app();
             if (a >= 0) app_key(a, c);
@@ -1969,7 +2002,7 @@ static void desktop(void) {
             if (launcher) { start_scroll(z > 0 ? 1 : -1); z = 0; }
             for (int i = NZ - 1; i >= 0; i--) {
                 int a = Z[i]; Win *w = &W[a];
-                if (w->min || !inr(mx, my, w->x, w->y, w->w, w->h)) continue;
+                if (!win_shown(a) || !inr(mx, my, w->x, w->y, w->w, w->h)) continue;
                 if (a == A_BROWSER) b_scroll_by(z * 80, w->h - TITLEH - BBAR - 32);
                 else if (resizable(a) || a == A_TIPS) { char k = z > 0 ? K_DOWN : K_UP; int n = (z > 0 ? z : -z) * 2; for (int j = 0; j < n; j++) app_key(a, k); }
                 break;
@@ -1992,9 +2025,12 @@ static void desktop(void) {
             else if (locked && !unlocking) draw_lock(0);
             else {
                 cpy32(bb, wallp, (uint32_t)(FW * FH));
-                for (int i = 0; i < NZ; i++) if (!W[Z[i]].min && !(Z[i] == A_SNIP && snap_wait)) draw_window(Z[i]);
+                for (int i = 0; i < NZ; i++) if (win_shown(Z[i]) && !(Z[i] == A_SNIP && snap_wait)) draw_window(Z[i]);
+                snap_draw();
                 fx_draw_window_anims();
+                if (vd_open) vd_draw();
                 draw_dock();
+                wg_draw();
                 draw_toast();
                 if (ui_qs_open) ui_qs_draw();
                 if (ui_ctx_open) ui_ctx_draw();

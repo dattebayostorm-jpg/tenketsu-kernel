@@ -51,7 +51,7 @@ sleep 1.0; shot 0-splash
 sleep 2.5; shot 1-lock
 click 512 600; sleep 1.2; shot 2-desktop                 # unlock (toast slides in)
 launch() { key meta_l; sleep 0.5; typ "$1"; sleep 0.8; }  # Windows key opens Start; type + Enter
-click 296 744; sleep 0.6; shot 3-start; click 296 744; sleep 0.3; key meta_l; sleep 0.4; key t; sleep 0.6; shot 3b-start-search; key esc; key esc; sleep 0.3
+click 272 744; sleep 0.6; shot 3-start; click 272 744; sleep 0.3; key meta_l; sleep 0.4; key t; sleep 0.6; shot 3b-start-search; key esc; key esc; sleep 0.3
 launch terminal; typ sysinfo; typ ls; typ "cat todo.txt"; shot 4-terminal
 launch files; sleep 0.5; shot 5-files
 launch text; typ "Hello from Tenketsu OS"; typ "Written from scratch."; shot 6-editor
