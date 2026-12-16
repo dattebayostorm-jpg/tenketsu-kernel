@@ -125,6 +125,8 @@ launch browser; sleep 0.5; typ "info.cern.ch"; sleep 4
 q '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":true,"button":"wheel-down"}}]}}'; sleep 0.1; q '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"down":false,"button":"wheel-down"}}]}}'; sleep 0.5
 combo meta_l up; sleep 0.3; shot 61-browser-wheel
 launch text; typ "Undo test line"; combo ctrl a; sleep 0.3; shot 62-select-all; combo ctrl z; sleep 0.3; shot 63-undo
+# Windows 11 shell modules add their own demo steps in tools/demo.d/*.sh
+for f in tools/demo.d/*.sh; do [ -f "$f" ] && . "$f"; done
 launch disk; sleep 0.5; shot 43-disk
 launch backup; sleep 0.5; shot 44-backup
 launch timer; sleep 0.5; shot 45-timer
