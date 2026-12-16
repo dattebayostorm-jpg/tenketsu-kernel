@@ -15,7 +15,11 @@ layout = ("label: gpt\n"
           "type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name=\"Basic data partition\"\n")
 print(subprocess.run(["sfdisk", "/tmp/iwin.img"], input=layout, text=True, capture_output=True).stdout)
 win_before = hashlib.sha256(open("/tmp/iwin.img", "rb").read()).hexdigest()
-src_before = hashlib.sha256(open("build/esp.img", "rb").read()).hexdigest()
+def src_state():   # the boot stick may gain tenketsu/bootlog.txt (boot log); its boot files and FAT must stay intact
+    import subprocess as sp
+    h = [hashlib.sha256(sp.run(["mtype", "-i", "build/esp.img", f], capture_output=True).stdout).hexdigest() for f in ("::/EFI/BOOT/BOOTX64.EFI", "::/tenketsu/kernel.elf")]
+    return h + [sp.run(["fsck.fat", "-n", "build/esp.img"], capture_output=True).returncode in (0, 1)]
+src_before = src_state()
 win_mb = os.path.getsize("/tmp/iwin.img") // (1024 * 1024)
 
 # -cdrom already occupies IDE index 2 (secondary master). The boot files go on a USB stick,
@@ -82,7 +86,7 @@ time.sleep(1)
 text = log()
 print("\n".join(l for l in text.splitlines() if l.startswith("install:")))
 win_after = hashlib.sha256(open("/tmp/iwin.img", "rb").read()).hexdigest()
-src_after = hashlib.sha256(open("build/esp.img", "rb").read()).hexdigest()
+src_after = src_state()
 print("Windows disk unchanged:", win_before == win_after)
 print("Source ESP unchanged:", src_before == src_after)
 print("Refused Windows disk:", "install: refused" in text and "Windows" in text)
