@@ -65,6 +65,7 @@ build on every change (our CI already does this - keep growing it).
 - [x] SATA SSDs/HDDs (AHCI), read-only: IDENTIFY, READ DMA EXT, GPT/MBR partitions (CI: disk left unchanged)
 - [~] All CPU cores: every core is woken (ACPI MADT, INIT/SIPI, 16->64-bit start-up code; CI: 4 of 4 online); programs on many cores next
 - [x] USB stick package (tenketsu-usb.zip) + REAL-LAPTOP.md safety guide for the first real boot
+- [x] Boot log on the stick: tenketsu/bootlog.txt (all kernel messages + every PCI device with its driver status), saved at boot, sign-in, `savelog` and on a crash; `hwinfo` command; only writes to our own boot stick (CI-tested, incl. a foreign stick left untouched)
 - [ ] I2C touchpad
 - [~] Wired Ethernet: Intel e1000/e1000e done (DHCP + DNS tested); Realtek RTL8111/8125 (common in laptops) next
 - [x] Safety guard: never format a disk that has partitions or data (tested with a disk that has an MBR)
@@ -77,7 +78,7 @@ build on every change (our CI already does this - keep growing it).
 - [ ] Package format + App Store installs that survive restart
 
 ## In progress (7 Dec 2026)
-- [~] FAT32 write (reader works; writing files to the USB stick next)
+- [x] FAT32 write (create, write, rename, delete on USB sticks)
 - [~] Sockets for programs (TCP/UDP; today only `tk_http_get` / HTTP client)
 - [~] Copy-on-write fork (fork copies every page today)
 - [~] User accounts + permissions (passwords and names exist; multiple users, file permissions, sandboxing next)

@@ -415,7 +415,13 @@ static void tcp_write(const uint8_t *d, int n) {
 }
 static void tcp_close(void) { if (tst == T_EST) tcp_send(TF_RST | TF_ACK, 0, 0); tst = T_CLOSED; }
 /* serial port debug log (COM1) - CI captures it */
-static void ser_putc(char c) { for (int i = 0; i < 100000 && !(inb(0x3FD) & 0x20); i++) ; outb(0x3F8, (uint8_t)c); }
+/* klog keeps a copy of everything written to the serial port: laptops have no COM1, so diag.c saves it to the USB stick */
+#define KLOG_MAX (256 * 1024)
+static char klog[KLOG_MAX]; static uint32_t klog_n;
+static void ser_putc(char c) {
+    if (klog_n < KLOG_MAX) klog[klog_n++] = c;
+    for (int i = 0; i < 100000 && !(inb(0x3FD) & 0x20); i++) ; outb(0x3F8, (uint8_t)c);
+}
 static void dbg(const char *s) { while (*s) ser_putc(*s++); }
 static void dbgn(const char *s, uint32_t v) { dbg(s); char b[12]; num_str(v, b); dbg(b); dbg("\n"); }
 

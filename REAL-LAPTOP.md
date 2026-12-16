@@ -36,6 +36,11 @@ hurt the laptop. Just hold the power button to turn it off.
    - "Tenketsu Boot", then a line with the screen size, then the Tenketsu splash and the lock screen.
    - Open the Terminal and type these commands. Take a **photo of the screen** after each one:
      `memmap`, `cpus`, `nvme`, `sata`, `lsusb`, `sound`, `mic`, `acpi`.
+   - New: Tenketsu saves a **boot log** to the stick by itself: `tenketsu\bootlog.txt`. It has the CPU, memory,
+     screen size, USB devices and a list of every chip in the laptop (PCI) with the driver Tenketsu has for it
+     ("NO DRIVER YET" marks what to build next: touchpad bus, Wi-Fi, Ethernet...). It is saved at boot, again when
+     you sign in, whenever you type `savelog` in the terminal, and on a crash. `hwinfo` shows the same list on screen.
+     It only ever writes this one file, and only on a stick that has `tenketsu\kernel.elf` on it.
 6. **Turn it off:** type `poweroff` in the terminal. If that does not work, hold the power button for 10 seconds.
 7. **Afterwards:** turn Secure Boot back **on** (F2) if you want it on for Windows.
 
@@ -49,4 +54,5 @@ hurt the laptop. Just hold the power button to turn it off.
 | Black screen after Tenketsu Boot | The kernel stopped early. Take a photo and tell us. |
 | Windows asks for a BitLocker key | Enter the key you saved in step 1. Nothing is broken. |
 
-Send the photos to the developer: every photo tells us which driver to fix next.
+Afterwards, put the stick back into Windows and send `tenketsu\bootlog.txt` (plus photos if the screen showed an error).
+The log tells us exactly which driver to build next.
